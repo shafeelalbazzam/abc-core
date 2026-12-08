@@ -34,20 +34,29 @@ export default function EditTicketModal({
     requesterEmail: ''
   });
 
-  // Filter ONLY IT Department staff members for assignment
+  // Filter STRICTLY IT Department staff members only for incident assignment
   const itStaffMembers = teamMembers.filter((m) => {
     const dept = (m.department || '').toLowerCase().trim();
     const role = (m.role || '').toLowerCase().trim();
+    // Exclude non-IT departments
+    if (
+      dept === 'finance & accounts' ||
+      dept.includes('finance') ||
+      dept === 'hr' ||
+      dept.includes('facilities') ||
+      dept.includes('facility')
+    ) {
+      return false;
+    }
     return (
       dept === 'it' ||
       dept === 'it department' ||
-      dept.includes('it') ||
-      role.includes('it') ||
-      role.includes('support') ||
-      role.includes('software') ||
-      role.includes('engineer') ||
-      role.includes('admin') ||
-      role.includes('developer')
+      dept.startsWith('it') ||
+      dept.includes('it department') ||
+      role.includes('it support') ||
+      role.includes('software engineer') ||
+      role.includes('it admin') ||
+      role === 'it_support'
     );
   });
 
@@ -193,7 +202,6 @@ export default function EditTicketModal({
                 className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 text-xs font-medium"
               >
                 <option value="IT Department">IT Department</option>
-                <option value="Facilities Management">Facilities Management</option>
                 <option value="Finance & Accounts">Finance & Accounts</option>
                 <option value="HR">HR</option>
                 <option value="Admin">Admin</option>
@@ -214,7 +222,6 @@ export default function EditTicketModal({
                 <option value="Hardware">Hardware</option>
                 <option value="Network">Network</option>
                 <option value="Mail">Mail</option>
-                <option value="Facilities Management">Facilities Management</option>
                 <option value="Access & Permissions">Access & Permissions</option>
                 <option value="Other">Other</option>
               </select>

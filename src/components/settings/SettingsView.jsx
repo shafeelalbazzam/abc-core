@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings,
   Server,
@@ -15,12 +15,42 @@ import {
   Copy,
   AlertTriangle,
   Check,
-  Trash2
+  Trash2,
+  Radio,
+  Send,
+  Sparkles,
+  Loader2,
+  Cpu,
+  ChevronRight,
+  ArrowLeft
 } from 'lucide-react';
 import { getSupabaseConfig, isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
+import {
+  getTelegramConfig,
+  saveTelegramConfig,
+  testTelegramConnection,
+} from '../../services/facilitiesService';
+import {
+  getOpenAIConfig,
+  saveOpenAIConfig,
+  testGeminiConnection,
+  testOpenAIConnection,
+} from '../../services/aiService';
 
 export default function SettingsView({ theme, setTheme, onShowToast }) {
-  const [activeTab, setActiveTab] = useState('general'); // 'general' | 'supabase' | 'backend' | 'branding'
+  const [activeTab, setActiveTab] = useState('general'); // 'general' | 'supabase' | 'telegram' | 'ai' | 'backend' | 'branding'
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+
+  useEffect(() => {
+    const onMobileBack = (e) => {
+      if (mobileShowDetail) {
+        e.preventDefault();
+        setMobileShowDetail(false);
+      }
+    };
+    window.addEventListener('abc_mobile_back', onMobileBack);
+    return () => window.removeEventListener('abc_mobile_back', onMobileBack);
+  }, [mobileShowDetail]);
   const [apiEndpoint, setApiEndpoint] = useState('https://api.albazzam.com/v1');
   const [wsEndpoint, setWsEndpoint] = useState('wss://realtime.albazzam.com/events');
   const [cdnEndpoint, setCdnEndpoint] = useState('https://cdn.albazzam.com/assets');
@@ -38,7 +68,79 @@ export default function SettingsView({ theme, setTheme, onShowToast }) {
   const [supabaseStatus, setSupabaseStatus] = useState(null);
   const [copiedSchema, setCopiedSchema] = useState(false);
 
+  // Supabase ↔ Telegram Synchronization Gateway State
+  const [telegramConfig, setTelegramConfig] = useState(getTelegramConfig);
+  const [isTestingTelegram, setIsTestingTelegram] = useState(false);
+  const [telegramTestResult, setTelegramTestResult] = useState(null);
+
+  // AI Integration (Gemini / OpenAI) State
+  const initialAiConfig = getOpenAIConfig();
+  const [aiProvider, setAiProvider] = useState(initialAiConfig.provider || 'gemini');
+  const [geminiApiKey, setGeminiApiKey] = useState(initialAiConfig.geminiApiKey || '');
+  const [geminiModel, setGeminiModel] = useState(initialAiConfig.geminiModel || 'gemini-2.0-flash');
+  const [openaiApiKey, setOpenaiApiKey] = useState(initialAiConfig.apiKey || '');
+  const [openaiModel, setOpenaiModel] = useState(initialAiConfig.model || 'gpt-4o-mini');
+  const [isTestingAi, setIsTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState(null);
+
+  const handleSaveAiSettings = (e) => {
+    e?.preventDefault();
+    saveOpenAIConfig({
+      provider: aiProvider,
+      geminiApiKey: geminiApiKey.trim(),
+      geminiModel,
+      apiKey: openaiApiKey.trim(),
+      model: openaiModel,
+    });
+    onShowToast?.({
+      type: 'success',
+      message: `${aiProvider === 'gemini' ? `Google Gemini (${geminiModel})` : `OpenAI (${openaiModel})`} settings saved.`
+    });
+  };
+
+  const handleTestAiConnection = async () => {
+    const key = aiProvider === 'gemini' ? geminiApiKey.trim() : openaiApiKey.trim();
+    if (!key) {
+      setAiTestResult({ success: false, message: 'Please enter an API key first.' });
+      return;
+    }
+    setIsTestingAi(true);
+    setAiTestResult(null);
+    try {
+      if (aiProvider === 'gemini') {
+        await testGeminiConnection(key, geminiModel);
+        setAiTestResult({ success: true, message: `Connected to Google Gemini (${geminiModel})!` });
+      } else {
+        await testOpenAIConnection(key, openaiModel);
+        setAiTestResult({ success: true, message: `Connected to OpenAI (${openaiModel})!` });
+      }
+    } catch (err) {
+      setAiTestResult({ success: false, message: err?.message || 'Connection failed.' });
+    } finally {
+      setIsTestingAi(false);
+    }
+  };
+
   const isConnected = isSupabaseConfigured();
+
+  const handleSaveTelegram = (e) => {
+    e?.preventDefault();
+    saveTelegramConfig(telegramConfig);
+    onShowToast?.({ type: 'success', message: 'Supabase & Telegram synchronization settings saved.' });
+  };
+
+  const handleTestTelegram = async () => {
+    setIsTestingTelegram(true);
+    setTelegramTestResult(null);
+    const res = await testTelegramConnection(telegramConfig.botToken, telegramConfig.chatId);
+    setIsTestingTelegram(false);
+    setTelegramTestResult(res);
+    if (res.success) {
+      onShowToast?.({ type: 'success', message: 'Telegram test notification sent successfully!' });
+    } else {
+      onShowToast?.({ type: 'error', message: res.error || 'Failed to send Telegram test message' });
+    }
+  };
 
   const handleSaveSupabase = (e) => {
     e?.preventDefault();
@@ -206,35 +308,138 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
   };
 
   return (
-    <div className="p-6 space-y-6 overflow-y-auto h-full max-w-5xl mx-auto text-neutral-900 dark:text-neutral-200 transition-colors">
-      {/* Top Banner */}
-      <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 bg-white dark:bg-neutral-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+    <div className="p-3 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto h-full max-w-5xl mx-auto text-neutral-900 dark:text-neutral-200 transition-colors">
+      {/* Top Banner (Hidden on mobile detail page for clean native look) */}
+      <div className={`${mobileShowDetail ? 'hidden md:flex' : 'flex'} border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 sm:p-5 bg-white dark:bg-neutral-950 flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 shadow-xs`}>
         <div>
           <div className="flex items-center gap-2 mb-1.5">
-            <span className="text-xs font-mono font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800/70 px-2.5 py-0.5 rounded">
+            <span className="text-[10px] sm:text-xs font-mono font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800/70 px-2.5 py-0.5 rounded">
               Administration & Preferences
             </span>
           </div>
-          <h2 className="text-2xl font-bold text-neutral-900 dark:text-white tracking-tight flex items-center gap-2.5">
-            <Settings className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
-            <span>Suite Configuration & System Settings</span>
+          <h2 className="text-lg sm:text-2xl font-bold text-neutral-900 dark:text-white tracking-tight flex items-center gap-2">
+            <Settings className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Suite Configuration & Settings</span>
           </h2>
-          <p className="text-sm text-neutral-600 dark:text-neutral-400 mt-1">
-            Tune desktop application behavior, configure backend endpoints, and manage enterprise security rules.
+          <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 mt-1">
+            Configure appearance, Supabase, Telegram sync, Gemini/OpenAI, and enterprise rules.
           </p>
         </div>
 
         <button
           onClick={handleSaveSettings}
-          className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-sm font-semibold shadow-xs transition-colors shrink-0"
+          className="hidden sm:flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-sm font-semibold shadow-xs transition-colors shrink-0"
         >
           <Save className="w-4 h-4" />
           <span>Save Changes</span>
         </button>
       </div>
 
-      {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-2 overflow-x-auto">
+      {/* Mobile Settings List (Page 1 on Mobile) */}
+      {!mobileShowDetail && (
+        <div className="md:hidden bg-white dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl divide-y divide-neutral-200 dark:divide-neutral-800 overflow-hidden shadow-xs">
+          {[
+            {
+              id: 'general',
+              title: 'Desktop & Appearance',
+              subtitle: `Theme: ${theme === 'dark' ? 'Dark Mode' : 'Light Mode'}`,
+              icon: Laptop,
+              iconColor: 'text-emerald-600 bg-emerald-500/10',
+            },
+            {
+              id: 'supabase',
+              title: 'Supabase Integration',
+              subtitle: isConnected ? 'Connected to Cloud DB' : 'Configure URL & Anon Key',
+              icon: Database,
+              iconColor: 'text-blue-600 bg-blue-500/10',
+              activeDot: isConnected,
+            },
+            {
+              id: 'telegram',
+              title: 'Supabase ↔ Telegram Sync',
+              subtitle: telegramConfig.botToken && telegramConfig.isEnabled ? 'Gateway Active' : 'Bot Token & Chat ID',
+              icon: Radio,
+              iconColor: 'text-sky-600 bg-sky-500/10',
+              activeDot: Boolean(telegramConfig.botToken && telegramConfig.isEnabled),
+            },
+            {
+              id: 'ai',
+              title: 'AI Integration (Gemini / OpenAI)',
+              subtitle: aiProvider === 'gemini' ? `Google Gemini (${geminiModel})` : `OpenAI (${openaiModel})`,
+              icon: Sparkles,
+              iconColor: 'text-indigo-600 bg-indigo-500/10',
+              activeDot: Boolean(geminiApiKey || openaiApiKey),
+            },
+            {
+              id: 'backend',
+              title: 'Backend APIs & Webhooks',
+              subtitle: 'REST endpoints & WebSocket sync',
+              icon: Server,
+              iconColor: 'text-amber-600 bg-amber-500/10',
+            },
+            {
+              id: 'branding',
+              title: 'Company & SLA Policy',
+              subtitle: 'Enterprise identity & SLA rules',
+              icon: Shield,
+              iconColor: 'text-purple-600 bg-purple-500/10',
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileShowDetail(true);
+                }}
+                className="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-neutral-50 dark:hover:bg-neutral-900 active:bg-neutral-100 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconColor}`}>
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-neutral-900 dark:text-white truncate">
+                        {item.title}
+                      </span>
+                      {item.activeDot && (
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-xs text-neutral-500 truncate mt-0.5">
+                      {item.subtitle}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Mobile Detail Back Header (Page 2 on Mobile) */}
+      {mobileShowDetail && (
+        <div className="md:hidden flex items-center justify-between gap-2 pb-1">
+          <button
+            type="button"
+            onClick={() => setMobileShowDetail(false)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-xs font-bold text-neutral-800 dark:text-neutral-200 shadow-xs"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Settings</span>
+          </button>
+          <span className="text-xs font-mono font-bold text-neutral-500 uppercase">
+            {activeTab}
+          </span>
+        </div>
+      )}
+
+      {/* Desktop Tabs */}
+      <div className="hidden md:flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-2 overflow-x-auto">
         <button
           onClick={() => setActiveTab('general')}
           className={`flex items-center gap-2 px-4 py-2 rounded text-xs font-mono font-semibold transition-colors whitespace-nowrap ${activeTab === 'general'
@@ -261,6 +466,20 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
         </button>
 
         <button
+          onClick={() => setActiveTab('telegram')}
+          className={`flex items-center gap-2 px-4 py-2 rounded text-xs font-mono font-semibold transition-colors whitespace-nowrap ${activeTab === 'telegram'
+            ? 'bg-neutral-900 text-white dark:bg-neutral-800'
+            : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900'
+            }`}
+        >
+          <Radio className={`w-4 h-4 ${activeTab === 'telegram' ? 'text-emerald-400' : ''}`} />
+          <span>Supabase ↔ Telegram Sync</span>
+          {telegramConfig.botToken && telegramConfig.isEnabled && (
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-0.5"></span>
+          )}
+        </button>
+
+        <button
           onClick={() => setActiveTab('backend')}
           className={`flex items-center gap-2 px-4 py-2 rounded text-xs font-mono font-semibold transition-colors whitespace-nowrap ${activeTab === 'backend'
             ? 'bg-neutral-900 text-white dark:bg-neutral-800'
@@ -269,6 +488,20 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
         >
           <Server className={`w-4 h-4 ${activeTab === 'backend' ? 'text-emerald-400' : ''}`} />
           <span>Backend APIs & Webhooks</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('ai')}
+          className={`flex items-center gap-2 px-4 py-2 rounded text-xs font-mono font-semibold transition-colors whitespace-nowrap ${activeTab === 'ai'
+            ? 'bg-neutral-900 text-white dark:bg-neutral-800'
+            : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900'
+            }`}
+        >
+          <Sparkles className={`w-4 h-4 ${activeTab === 'ai' ? 'text-emerald-400' : ''}`} />
+          <span>AI Integration (Gemini / OpenAI)</span>
+          {(geminiApiKey || openaiApiKey) && (
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-0.5"></span>
+          )}
         </button>
 
         <button
@@ -283,6 +516,8 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
         </button>
       </div>
 
+      {/* Tab Content Wrapper (Hidden on Mobile List Page 1, Shown on Mobile Detail Page 2 & Desktop) */}
+      <div className={`${mobileShowDetail ? 'block' : 'hidden md:block'} space-y-6`}>
       {/* Tab 1: General & Appearance */}
       {activeTab === 'general' && (
         <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 bg-white dark:bg-neutral-950 space-y-6 shadow-xs">
@@ -667,6 +902,275 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
           </div>
         </div>
       )}
+      {/* Tab 5: Supabase ↔ Telegram Synchronization Gateway */}
+      {activeTab === 'telegram' && (
+        <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 bg-white dark:bg-neutral-950 space-y-6 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-4">
+            <div>
+              <h3 className="text-base font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                <Radio className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                <span>Supabase & Telegram Synchronization Gateway</span>
+              </h3>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                Realtime two-way bridge between Web Console, Supabase tables, and Telegram Bot notifications.
+              </p>
+            </div>
+            <span className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold self-start sm:self-auto ${isConnected
+              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+              }`}>
+              {isConnected ? 'SUPABASE CONNECTED & REALTIME ACTIVE' : 'LOCAL CACHE MODE'}
+            </span>
+          </div>
+
+          {/* Supabase Shared Tables Status Card */}
+          <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-xs text-neutral-900 dark:text-white flex items-center gap-1.5">
+                <Database className="w-4 h-4 text-emerald-500" />
+                <span>Supabase Shared Database Connection</span>
+              </span>
+              {initialConfig.url && (
+                <span className="font-mono text-[10px] text-neutral-400 truncate max-w-xs">
+                  {initialConfig.url}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+              Shared tables: <code className="text-blue-600 dark:text-blue-400">jobs</code>, <code className="text-blue-600 dark:text-blue-400">clusters</code>, <code className="text-blue-600 dark:text-blue-400">buildings</code>, <code className="text-blue-600 dark:text-blue-400">flats</code>, <code className="text-blue-600 dark:text-blue-400">user_roles</code>. Any ticket or staff assignment updated in Telegram or the Web Console stays synchronized in real time.
+            </p>
+          </div>
+
+          {/* Telegram Gateway Form */}
+          <form onSubmit={handleSaveTelegram} className="space-y-4">
+            <h4 className="font-bold text-neutral-900 dark:text-white uppercase font-mono text-xs flex items-center gap-1.5">
+              <Send className="w-3.5 h-3.5 text-blue-500" />
+              <span>Telegram Bot Notification Gateway</span>
+            </h4>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5">
+                  Telegram Bot Token
+                </label>
+                <input
+                  type="text"
+                  value={telegramConfig.botToken}
+                  onChange={(e) => setTelegramConfig({ ...telegramConfig, botToken: e.target.value })}
+                  placeholder="e.g. 7839210452:AAH9f1..."
+                  className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-blue-500"
+                />
+                <span className="text-[11px] text-neutral-400 mt-1 block">
+                  Obtained from @BotFather on Telegram.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5">
+                  Target Group / Fallback Chat ID
+                </label>
+                <input
+                  type="text"
+                  value={telegramConfig.chatId}
+                  onChange={(e) => setTelegramConfig({ ...telegramConfig, chatId: e.target.value })}
+                  placeholder="e.g. -100234567890 or @albazzam_ops"
+                  className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-blue-500"
+                />
+                <span className="text-[11px] text-neutral-400 mt-1 block">
+                  Group/Channel ID for dispatch alerts and fallback mentions when private DM is not yet started.
+                </span>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2.5 p-3 rounded-lg bg-neutral-50 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 cursor-pointer text-xs font-medium text-neutral-700 dark:text-neutral-300">
+              <input
+                type="checkbox"
+                checked={telegramConfig.isEnabled}
+                onChange={(e) => setTelegramConfig({ ...telegramConfig, isEnabled: e.target.checked })}
+                className="rounded text-blue-600 focus:ring-0"
+              />
+              <span>Automatically dispatch Telegram alerts & personal notifications when work orders are created or assigned</span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={isTestingTelegram || !telegramConfig.botToken || !telegramConfig.chatId}
+                  onClick={handleTestTelegram}
+                  className="px-3.5 py-2 rounded-lg bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 font-bold text-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isTestingTelegram ? 'Sending test...' : 'Send Test Notification'}</span>
+                </button>
+
+                {telegramTestResult && (
+                  <span className={`text-xs font-bold flex items-center gap-1 ${telegramTestResult.success ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                    }`}>
+                    {telegramTestResult.success ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>Verified! Message Delivered</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-4 h-4" />
+                        <span>Failed: {telegramTestResult.error || 'Check Token & Chat ID'}</span>
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-colors shadow-sm"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save Gateway Settings</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Tab 6: AI Integration (Gemini / OpenAI) */}
+      {activeTab === 'ai' && (
+        <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 bg-white dark:bg-neutral-950 space-y-6 shadow-xs">
+          <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
+            <h3 className="text-base font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <span>AI Integration Settings (Google Gemini &amp; OpenAI)</span>
+            </h3>
+            <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
+              {aiProvider === 'gemini' ? geminiModel : openaiModel}
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveAiSettings} className="space-y-5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => { setAiProvider('gemini'); setAiTestResult(null); }}
+                className={`p-3 rounded-lg border text-left transition-all ${
+                  aiProvider === 'gemini'
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 ring-2 ring-blue-500/20'
+                    : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900'
+                }`}
+              >
+                <div className="font-bold">Google Gemini (Recommended)</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">Gemini 2.0 / 2.5 Flash • Voice &amp; Photo Vision AI</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setAiProvider('openai'); setAiTestResult(null); }}
+                className={`p-3 rounded-lg border text-left transition-all ${
+                  aiProvider === 'openai'
+                    ? 'border-purple-500 bg-purple-50 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 ring-2 ring-purple-500/20'
+                    : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900'
+                }`}
+              >
+                <div className="font-bold">OpenAI</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">GPT-4o Mini / GPT-4o</div>
+              </button>
+            </div>
+
+            {aiProvider === 'gemini' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    Google Gemini API Key
+                  </label>
+                  <input
+                    type="password"
+                    value={geminiApiKey}
+                    onChange={(e) => { setGeminiApiKey(e.target.value); setAiTestResult(null); }}
+                    placeholder="AIzaSy..."
+                    className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    Gemini Model
+                  </label>
+                  <select
+                    value={geminiModel}
+                    onChange={(e) => setGeminiModel(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                  >
+                    <option value="gemini-2.0-flash">Gemini 2.0 Flash (Fast &amp; Accurate)</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Latest Reasoning)</option>
+                    <option value="gemini-1.5-flash">Gemini 1.5 Flash (Stable Legacy)</option>
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    OpenAI API Key
+                  </label>
+                  <input
+                    type="password"
+                    value={openaiApiKey}
+                    onChange={(e) => { setOpenaiApiKey(e.target.value); setAiTestResult(null); }}
+                    placeholder="sk-proj-..."
+                    className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    OpenAI Model
+                  </label>
+                  <select
+                    value={openaiModel}
+                    onChange={(e) => setOpenaiModel(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                  >
+                    <option value="gpt-4o-mini">GPT-4o Mini</option>
+                    <option value="gpt-4o">GPT-4o</option>
+                    <option value="gpt-3.5-turbo">GPT-3.5 Turbo</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {aiTestResult && (
+              <div
+                className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+                  aiTestResult.success
+                    ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                    : 'border-rose-300 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'
+                }`}
+              >
+                {aiTestResult.success ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <AlertTriangle className="w-4 h-4 text-rose-600" />}
+                <span>{aiTestResult.message}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-2">
+              <button
+                type="button"
+                onClick={handleTestAiConnection}
+                disabled={isTestingAi}
+                className="px-3.5 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 hover:bg-neutral-100 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {isTestingAi ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5 text-indigo-600" />}
+                <span>{isTestingAi ? 'Testing...' : 'Test Connection'}</span>
+              </button>
+
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save AI Settings</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      </div>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import TitleBar from './components/layout/TitleBar';
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
+import BottomNavBar from './components/layout/BottomNavBar';
 import OverviewDashboard from './components/dashboard/OverviewDashboard';
 import TicketManagement from './components/tickets/TicketManagement';
 import TicketDetailModal from './components/tickets/TicketDetailModal';
@@ -15,6 +16,8 @@ import QuickSearchModal from './components/common/QuickSearchModal';
 import NotificationToast from './components/common/NotificationToast';
 import ConfirmDialog from './components/common/ConfirmDialog';
 import LoginScreen from './components/auth/LoginScreen';
+import WellnessBreakReminder from './components/common/WellnessBreakReminder';
+import FacilitiesConsole from './components/facilities/FacilitiesConsole';
 
 import {
   initialMetrics,
@@ -30,6 +33,10 @@ import {
   initialCareers,
   initialTrustedPartners
 } from './data/mockData';
+
+
+
+
 
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import { broadcastIncidentEvent, subscribeToIncidentBus } from './utils/realtimeBus';
@@ -76,9 +83,18 @@ export default function App() {
       d.startsWith('it') ||
       r.includes('it') ||
       r.includes('admin') ||
+      r.includes('site engineer') ||
       r === 'it_support'
     );
   };
+
+  const isITAdmin = Boolean(
+    currentUser && (
+      currentUser.role === 'admin' ||
+      (currentUser.role && currentUser.role.toLowerCase().includes('administrator')) ||
+      (currentUser.email && currentUser.email.toLowerCase().startsWith('admin@'))
+    )
+  );
 
   const [activeTab, setActiveTab] = useState(() => {
     return currentUser?.role === 'employee' && !isITDept(currentUser) ? 'portal' : 'dashboard';
@@ -112,18 +128,221 @@ export default function App() {
   const [banners, setBanners] = useState(initialBanners);
   const [articles, setArticles] = useState(initialArticles);
   const [media, setMedia] = useState(initialMedia);
-  const [teamMembers, setTeamMembers] = useState(initialTeam);
+  const [teamMembers, setTeamMembers] = useState(() => {
+    try {
+      const saved = localStorage.getItem('abc_team_members');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      return [
+        {
+          id: 'usr-1',
+          name: 'Al Bazzam Admin',
+          email: 'admin@albazzam.com',
+          role: 'Admin',
+          department: 'Admin',
+          status: 'Active',
+          phone: '+971 4 123 4567',
+          avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
+          password: 'password123',
+          ticketsAssigned: 3,
+          lastActive: 'Just now'
+        },
+        {
+          id: 'usr-2',
+          name: 'Alex Rivera',
+          email: 'alex.rivera@albazzam.com',
+          role: 'IT Support Lead',
+          department: 'IT Department',
+          status: 'Active',
+          phone: '+971 4 234 5678',
+          avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces',
+          password: 'password123',
+          ticketsAssigned: 5,
+          lastActive: '5m ago'
+        },
+        {
+          id: 'usr-3',
+          name: 'Sara Khan',
+          email: 'sara.khan@albazzam.com',
+          role: 'Software Engineer',
+          department: 'IT Department',
+          status: 'Active',
+          phone: '+971 4 345 6789',
+          avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=100&h=100&fit=crop&crop=faces',
+          password: 'password123',
+          ticketsAssigned: 2,
+          lastActive: '20m ago'
+        },
+        {
+          id: 'usr-4',
+          name: 'Tariq Mansoor',
+          email: 'tariq.m@albazzam.com',
+          role: 'Senior Accountant',
+          department: 'Finance & Accounts',
+          status: 'Active',
+          phone: '+971 4 456 7890',
+          avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&h=100&fit=crop&crop=faces',
+          password: 'password123',
+          ticketsAssigned: 1,
+          lastActive: '1h ago'
+        },
+        {
+          id: 'usr-5',
+          name: 'Layla Al-Hashimi',
+          email: 'layla.h@albazzam.com',
+          role: 'HR Director',
+          department: 'HR',
+          status: 'Active',
+          phone: '+971 4 567 8901',
+          avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=100&h=100&fit=crop&crop=faces',
+          password: 'password123',
+          ticketsAssigned: 0,
+          lastActive: '2h ago'
+        }
+      ];
+    } catch {
+      return initialTeam;
+    }
+  });
+
+  // Persist team members to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('abc_team_members', JSON.stringify(teamMembers));
+    } catch { }
+  }, [teamMembers]);
+
+  // Sync team members across browser tabs via storage event
+  useEffect(() => {
+    const handleStorageTeam = (e) => {
+      if (e.key === 'abc_team_members' && e.newValue) {
+        try {
+          setTeamMembers(JSON.parse(e.newValue));
+        } catch { }
+      }
+    };
+    window.addEventListener('storage', handleStorageTeam);
+    return () => window.removeEventListener('storage', handleStorageTeam);
+  }, []);
+
   const [kbArticles, setKbArticles] = useState(initialKbArticles);
   const [navigationLinks, setNavigationLinks] = useState(initialNavLinks);
+
+
 
   // Modals & Popovers
   const [selectedTicket, setSelectedTicket] = useState(null);
   const [selectedKbArticle, setSelectedKbArticle] = useState(null);
   const [isCreateTicketOpen, setIsCreateTicketOpen] = useState(false);
+  const [createTicketPrefill, setCreateTicketPrefill] = useState(null);
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
   const [isDeploying, setIsDeploying] = useState(false);
   const [toast, setToast] = useState(null);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
+
+  // Dynamic Real-time System Notifications
+  const [notifications, setNotifications] = useState(() => {
+    try {
+      const saved = localStorage.getItem('abc_system_notifications');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Sync notifications with localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('abc_system_notifications', JSON.stringify(notifications));
+    } catch { }
+  }, [notifications]);
+
+  // Sync notifications across tabs via storage event
+  useEffect(() => {
+    const handleStorageNotif = (e) => {
+      if (e.key === 'abc_system_notifications' && e.newValue) {
+        try {
+          setNotifications(JSON.parse(e.newValue));
+        } catch { }
+      }
+    };
+    window.addEventListener('storage', handleStorageNotif);
+    return () => window.removeEventListener('storage', handleStorageNotif);
+  }, []);
+
+  const addNotification = (notif) => {
+    const newNotif = {
+      id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      isRead: false,
+      readBy: [],
+      deletedBy: [],
+      ...notif
+    };
+    setNotifications((prev) => [newNotif, ...(prev || []).slice(0, 99)]);
+    broadcastIncidentEvent('NOTIFICATION_ADD', newNotif);
+  };
+
+  const handleMarkNotificationRead = (id) => {
+    setNotifications((prev) => {
+      const updated = prev.map((n) => {
+        if (n.id === id) {
+          const readBy = Array.isArray(n.readBy) ? [...n.readBy] : [];
+          if (currentUser?.email && !readBy.includes(currentUser.email)) {
+            readBy.push(currentUser.email);
+          }
+          return { ...n, isRead: true, readBy };
+        }
+        return n;
+      });
+      broadcastIncidentEvent('NOTIFICATIONS_UPDATE', updated);
+      return updated;
+    });
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    setNotifications((prev) => {
+      const updated = prev.map((n) => {
+        const readBy = Array.isArray(n.readBy) ? [...n.readBy] : [];
+        if (currentUser?.email && !readBy.includes(currentUser.email)) {
+          readBy.push(currentUser.email);
+        }
+        return { ...n, isRead: true, readBy };
+      });
+      broadcastIncidentEvent('NOTIFICATIONS_UPDATE', updated);
+      return updated;
+    });
+  };
+
+
+  const handleClearNotifications = (notificationId) => {
+    const userEmail = (currentUser?.email || '').toLowerCase().trim();
+    const userName = (currentUser?.name || '').toLowerCase().trim();
+
+    setNotifications((prev) => {
+      const updated = prev.map((n) => {
+        // If a specific ID is provided, delete only that notification for this user
+        if (notificationId && n.id !== notificationId) return n;
+
+        const deletedBy = Array.isArray(n.deletedBy) ? [...n.deletedBy] : [];
+        if (userEmail && !deletedBy.includes(userEmail)) {
+          deletedBy.push(userEmail);
+        }
+        if (userName && !deletedBy.includes(userName)) {
+          deletedBy.push(userName);
+        }
+        if (!userEmail && !userName && !deletedBy.includes('anonymous')) {
+          deletedBy.push('anonymous');
+        }
+        return { ...n, deletedBy };
+      });
+
+      broadcastIncidentEvent('NOTIFICATIONS_UPDATE', updated);
+      return updated;
+    });
+  };
 
   // Sync theme with HTML class & localStorage
   useEffect(() => {
@@ -144,12 +363,16 @@ export default function App() {
     } catch { }
   }, [trustedPartners]);
 
-  // Ensure non-employee accounts (Admin & IT Support / IT Department) cannot stay on or navigate to employee portal
+  // Ensure non-employee accounts cannot stay on employee portal, and non-admin cannot stay on settings/team
   useEffect(() => {
     if (currentUser && (currentUser.role !== 'employee' || isITDept(currentUser)) && activeTab === 'portal') {
       setActiveTab('dashboard');
     }
-  }, [currentUser, activeTab]);
+    // Non-admin roles redirected away from admin-only tabs
+    if (currentUser && !isITAdmin && (activeTab === 'settings' || activeTab === 'team')) {
+      setActiveTab('dashboard');
+    }
+  }, [currentUser, activeTab, isITAdmin]);
 
   // Track Supabase configuration version
   const [supabaseVersion, setSupabaseVersion] = useState(0);
@@ -184,6 +407,15 @@ export default function App() {
       } else if (event.type === 'TICKET_DELETE' && event.data) {
         setTickets((prev) => prev.filter((t) => t.id !== event.data));
         setSelectedTicket((current) => (current && current.id === event.data ? null : current));
+      } else if (event.type === 'NOTIFICATION_ADD' && event.data) {
+        setNotifications((prev) => {
+          if ((prev || []).some((n) => n.id === event.data.id)) return prev;
+          return [event.data, ...(prev || []).slice(0, 99)];
+        });
+      } else if (event.type === 'NOTIFICATIONS_UPDATE' && event.data) {
+        setNotifications(event.data);
+      } else if (event.type === 'TEAM_UPDATE' && event.data) {
+        setTeamMembers(event.data);
       }
     });
 
@@ -449,6 +681,32 @@ export default function App() {
       unassignedTickets: prev.unassignedTickets + 1,
     }));
     showToast(`Ticket ${newId} submitted to IT Helpdesk! An agent will review shortly.`);
+
+    // 1. Alert assigned engineer (if assigned) or admin triage pool
+    addNotification({
+      type: 'create',
+      ticketId: newId,
+      title: `New Incident Logged: ${newId}`,
+      message: `${formData.requesterName} reported: "${formData.subject}" (${formData.priority})`,
+      priority: formData.priority,
+      targetRole: 'staff',
+      targetEmail: matchedAssignee?.email || '',
+      assignedEngineerName: formData.assigneeName || '',
+      requesterEmail: formData.requesterEmail,
+      department: formData.department,
+    });
+
+    // 2. Confirmation notification for the requesting employee user
+    addNotification({
+      type: 'create',
+      ticketId: newId,
+      title: `Incident Queued: ${newId}`,
+      message: `Your ticket "${formData.subject}" has been queued for IT triage. Priority: ${formData.priority}.`,
+      priority: formData.priority,
+      targetRole: 'employee',
+      targetEmail: formData.requesterEmail,
+      requesterEmail: formData.requesterEmail,
+    });
   };
 
   const handleAddReply = (ticketId, reply) => {
@@ -493,6 +751,34 @@ export default function App() {
     if (updatedTicket) {
       syncTicketToSupabase(updatedTicket);
       broadcastIncidentEvent('TICKET_UPDATE', updatedTicket);
+
+      // Emit dynamic notification on reply
+      if (dynamicRole === 'Requester' || (currentUser?.role === 'employee' && !isITDept(currentUser))) {
+        // Employee replied -> Alert assigned engineer or IT admin staff
+        addNotification({
+          type: 'reply',
+          ticketId,
+          title: `Requester Reply: ${ticketId}`,
+          message: `${dynamicAuthor} replied on "${updatedTicket.subject}": ${reply.content?.substring(0, 80) || ''}`,
+          priority: updatedTicket.priority || 'Medium',
+          targetRole: 'staff',
+          targetEmail: updatedTicket.assignee?.email || '',
+          assignedEngineerName: updatedTicket.assignee?.name || '',
+          requesterEmail: updatedTicket.requester?.email,
+        });
+      } else {
+        // Staff engineer replied -> Notify the requesting employee
+        addNotification({
+          type: 'reply',
+          ticketId,
+          title: `IT Support Response: ${ticketId}`,
+          message: `${dynamicAuthor}: ${reply.content?.substring(0, 80) || 'Replied to your ticket'}`,
+          priority: updatedTicket.priority || 'Medium',
+          targetRole: 'employee',
+          targetEmail: updatedTicket.requester?.email,
+          requesterEmail: updatedTicket.requester?.email,
+        });
+      }
     }
     if (selectedTicket && selectedTicket.id === ticketId) {
       setSelectedTicket(updatedTicket);
@@ -565,6 +851,7 @@ export default function App() {
   };
 
   const handleUpdateTicketStatus = (ticketId, newStatus) => {
+    const target = tickets.find((t) => t.id === ticketId);
     const updated = tickets.map((t) => {
       if (t.id === ticketId) {
         return { ...t, status: newStatus, updatedAt: 'Just now' };
@@ -581,9 +868,63 @@ export default function App() {
       setSelectedTicket({ ...selectedTicket, status: newStatus });
     }
     showToast(`Ticket ${ticketId} status updated to "${newStatus}"`);
+
+    const isResolvedOrClosed = newStatus === 'Resolved' || newStatus === 'Closed';
+    if (isResolvedOrClosed) {
+      // Direct notification for employee user who requested the ticket
+      addNotification({
+        type: 'resolved',
+        ticketId,
+        title: `Incident ${newStatus}: ${ticketId}`,
+        message: `Your incident "${target?.subject || ticketId}" was marked as ${newStatus} by IT Engineering.`,
+        priority: target?.priority || 'Medium',
+        targetRole: 'employee',
+        targetEmail: target?.requester?.email,
+        requesterEmail: target?.requester?.email,
+      });
+
+      // Operational notification for assigned engineer or Admin
+      addNotification({
+        type: 'resolved',
+        ticketId,
+        title: `Incident ${newStatus}: ${ticketId}`,
+        message: `${currentUser?.name || 'Staff'} set status to "${newStatus}" for "${target?.subject || ticketId}".`,
+        priority: target?.priority || 'Medium',
+        targetRole: 'staff',
+        targetEmail: target?.assignee?.email || '',
+        assignedEngineerName: target?.assignee?.name || '',
+        requesterEmail: target?.requester?.email,
+      });
+    } else {
+      // General status progression notification for employee
+      addNotification({
+        type: 'status_change',
+        ticketId,
+        title: `Status Updated: ${ticketId}`,
+        message: `Your incident "${target?.subject || ticketId}" is now marked "${newStatus}".`,
+        priority: target?.priority || 'Medium',
+        targetRole: 'employee',
+        targetEmail: target?.requester?.email,
+        requesterEmail: target?.requester?.email,
+      });
+
+      // Status change for assigned engineer or Admin
+      addNotification({
+        type: 'status_change',
+        ticketId,
+        title: `Status Updated: ${ticketId}`,
+        message: `"${target?.subject || ticketId}" updated to "${newStatus}" by ${currentUser?.name || 'Staff'}.`,
+        priority: target?.priority || 'Medium',
+        targetRole: 'staff',
+        targetEmail: target?.assignee?.email || '',
+        assignedEngineerName: target?.assignee?.name || '',
+        requesterEmail: target?.requester?.email,
+      });
+    }
   };
 
   const handleUpdateTicketPriority = (ticketId, newPriority) => {
+    const target = tickets.find((t) => t.id === ticketId);
     const updated = tickets.map((t) => {
       if (t.id === ticketId) {
         return { ...t, priority: newPriority, updatedAt: 'Just now' };
@@ -600,11 +941,37 @@ export default function App() {
       setSelectedTicket({ ...selectedTicket, priority: newPriority });
     }
     showToast(`Ticket ${ticketId} priority set to "${newPriority}"`);
+
+    // Priority notification for employee
+    addNotification({
+      type: 'priority_change',
+      ticketId,
+      title: `Priority Updated: ${ticketId}`,
+      message: `Priority was updated to "${newPriority}" for "${target?.subject || ticketId}".`,
+      priority: newPriority,
+      targetRole: 'employee',
+      targetEmail: target?.requester?.email,
+      requesterEmail: target?.requester?.email,
+    });
+
+    // Priority escalation alert for assigned engineer or Admin
+    addNotification({
+      type: 'priority_change',
+      ticketId,
+      title: `Priority Escalation: ${ticketId}`,
+      message: `"${target?.subject || ticketId}" priority changed to "${newPriority}" by ${currentUser?.name || 'Staff'}.`,
+      priority: newPriority,
+      targetRole: 'staff',
+      targetEmail: target?.assignee?.email || '',
+      assignedEngineerName: target?.assignee?.name || '',
+      requesterEmail: target?.requester?.email,
+    });
   };
 
   const handleUpdateTicketAssignee = (ticketId, memberName) => {
     const member = teamMembers.find((m) => m.name === memberName);
     if (!member) return;
+    const target = tickets.find((t) => t.id === ticketId);
 
     const updated = tickets.map((t) => {
       if (t.id === ticketId) {
@@ -630,6 +997,31 @@ export default function App() {
       setSelectedTicket(updatedTicket);
     }
     showToast(`Ticket reassigned to ${memberName}`);
+
+    // Reassignment notification for employee
+    addNotification({
+      type: 'reassign',
+      ticketId,
+      title: `Engineer Assigned: ${ticketId}`,
+      message: `Your ticket has been assigned to ${memberName} for technical resolution.`,
+      priority: target?.priority || 'Medium',
+      targetRole: 'employee',
+      targetEmail: target?.requester?.email,
+      requesterEmail: target?.requester?.email,
+    });
+
+    // Reassignment notification for assigned staff engineer
+    addNotification({
+      type: 'reassign',
+      ticketId,
+      title: `Reassigned: ${ticketId}`,
+      message: `Ticket "${target?.subject || ticketId}" assigned to ${memberName}.`,
+      priority: target?.priority || 'Medium',
+      targetRole: 'staff',
+      targetEmail: member?.email || '',
+      assignedEngineerName: memberName,
+      requesterEmail: target?.requester?.email,
+    });
   };
 
   const handleAddAttachment = (ticketId, attachment) => {
@@ -840,20 +1232,32 @@ export default function App() {
   };
 
   const handleAddTeamMember = (member) => {
-    setTeamMembers([...teamMembers, member]);
+    setTeamMembers((prev) => {
+      const updated = [member, ...(prev || [])];
+      broadcastIncidentEvent('TEAM_UPDATE', updated);
+      return updated;
+    });
     syncTeamMemberToSupabase(member);
     showToast(`Staff member "${member.name}" added to directory.`);
   };
 
   const handleUpdateTeamMember = (updatedMember) => {
-    setTeamMembers(teamMembers.map((m) => (m.id === updatedMember.id ? updatedMember : m)));
+    setTeamMembers((prev) => {
+      const updated = (prev || []).map((m) => (m.id === updatedMember.id ? updatedMember : m));
+      broadcastIncidentEvent('TEAM_UPDATE', updated);
+      return updated;
+    });
     syncTeamMemberToSupabase(updatedMember);
     showToast(`Updated details for "${updatedMember.name}".`);
   };
 
   const handleDeleteTeamMember = (memberId) => {
     const member = teamMembers.find((m) => m.id === memberId);
-    setTeamMembers(teamMembers.filter((m) => m.id !== memberId));
+    setTeamMembers((prev) => {
+      const updated = (prev || []).filter((m) => m.id !== memberId);
+      broadcastIncidentEvent('TEAM_UPDATE', updated);
+      return updated;
+    });
     deleteTeamMemberFromSupabase(memberId);
     showToast(`Removed "${member ? member.name : 'staff member'}" from directory.`);
   };
@@ -875,49 +1279,93 @@ export default function App() {
     return (
       <>
         <LoginScreen onLogin={handleLogin} teamMembers={teamMembers} />
+        <WellnessBreakReminder />
         <NotificationToast toast={toast} onClose={() => setToast(null)} />
       </>
     );
   }
 
   // Filter tickets:
-  // Admin and IT Support triage staff can view all organizational tickets.
-  // Standard employees strictly and exclusively see only tickets they requested.
+  // 1. Super Admin: Views all tickets across the entire organization.
+  // 2. IT Role Users (Support Engineers, IT Specialists): Views only incidents specifically assigned to them (or unassigned/pool tickets waiting for triage).
+  // 3. Regular Employees: Views only incidents they personally requested.
   const isQueueStaff = currentUser?.role === 'admin' || currentUser?.role === 'it_support' || isITDept(currentUser);
 
-  const userTickets = !isQueueStaff
-    ? tickets.filter((t) => {
-      if (!t) return false;
-      const userEmail = (currentUser?.email || '').trim().toLowerCase();
-      const userName = (currentUser?.name || '').trim().toLowerCase();
+  const isTicketAssignedToUser = (t, user) => {
+    if (!t || !user) return false;
+    const uEmail = (user.email || '').toLowerCase().trim();
+    const uName = (user.name || '').toLowerCase().trim();
 
-      let reqEmail = '';
-      let reqName = '';
-
-      if (typeof t.requester === 'object' && t.requester !== null) {
-        reqEmail = (t.requester.email || '').trim().toLowerCase();
-        reqName = (t.requester.name || '').trim().toLowerCase();
-      } else if (typeof t.requester === 'string') {
-        if (t.requester.includes('@')) {
-          reqEmail = t.requester.trim().toLowerCase();
-        } else {
-          reqName = t.requester.trim().toLowerCase();
-        }
+    // Check t.assignee
+    if (t.assignee) {
+      if (typeof t.assignee === 'object') {
+        const aEmail = (t.assignee.email || '').toLowerCase().trim();
+        const aName = (t.assignee.name || '').toLowerCase().trim();
+        if (uEmail && aEmail && uEmail === aEmail) return true;
+        if (uName && aName && (uName === aName || aName.includes(uName) || uName.includes(aName))) return true;
+      } else if (typeof t.assignee === 'string') {
+        const aStr = t.assignee.toLowerCase().trim();
+        if (uEmail && aStr === uEmail) return true;
+        if (uName && (aStr === uName || aStr.includes(uName) || uName.includes(aStr))) return true;
       }
+    }
 
-      const emailMatches = Boolean(userEmail && reqEmail && userEmail === reqEmail);
-      const nameMatches = Boolean(userName && reqName && userName === reqName);
+    // Check t.assigned_to
+    if (t.assigned_to) {
+      if (typeof t.assigned_to === 'object') {
+        const aEmail = (t.assigned_to.email || '').toLowerCase().trim();
+        const aName = (t.assigned_to.name || '').toLowerCase().trim();
+        if (uEmail && aEmail && uEmail === aEmail) return true;
+        if (uName && aName && (uName === aName || aName.includes(uName) || uName.includes(aName))) return true;
+      } else if (typeof t.assigned_to === 'string') {
+        const aStr = t.assigned_to.toLowerCase().trim();
+        if (uEmail && aStr === uEmail) return true;
+        if (uName && (aStr === uName || aStr.includes(uName) || uName.includes(aStr))) return true;
+      }
+    }
 
-      return emailMatches || nameMatches;
-    })
-    : tickets;
+    return false;
+  };
+
+  const userTickets = isITAdmin
+    ? tickets
+    : isQueueStaff
+      ? tickets.filter((t) => {
+        if (!t) return false;
+        // IT role staff see only their assigned tickets
+        return isTicketAssignedToUser(t, currentUser);
+      })
+      : tickets.filter((t) => {
+        if (!t) return false;
+        const userEmail = (currentUser?.email || '').trim().toLowerCase();
+        const userName = (currentUser?.name || '').trim().toLowerCase();
+
+        let reqEmail = '';
+        let reqName = '';
+
+        if (typeof t.requester === 'object' && t.requester !== null) {
+          reqEmail = (t.requester.email || '').trim().toLowerCase();
+          reqName = (t.requester.name || '').trim().toLowerCase();
+        } else if (typeof t.requester === 'string') {
+          if (t.requester.includes('@')) {
+            reqEmail = t.requester.trim().toLowerCase();
+          } else {
+            reqName = t.requester.trim().toLowerCase();
+          }
+        }
+
+        const emailMatches = Boolean(userEmail && reqEmail && userEmail === reqEmail);
+        const nameMatches = Boolean(userName && reqName && userName === reqName);
+
+        return emailMatches || nameMatches;
+      });
 
   const urgentTicketCount = userTickets.filter(
     (t) => t.priority === 'Urgent' && t.status !== 'Resolved'
   ).length;
 
   return (
-    <div className="h-screen w-screen flex flex-row bg-slate-100 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-hidden font-sans select-none">
+    <div className="h-[100dvh] w-screen flex flex-row bg-slate-100 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-hidden font-sans select-none">
       {/* 1. Complete Height Sidebar (Standard Professional Format) */}
       <Sidebar
         activeTab={activeTab}
@@ -935,7 +1383,7 @@ export default function App() {
       />
 
       {/* 2. Main Workstation Area */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden min-w-0 bg-slate-50 dark:bg-neutral-950">
+      <div className="flex-1 flex flex-col h-[100dvh] overflow-hidden min-w-0 bg-slate-50 dark:bg-neutral-950">
         {/* Desktop TitleBar (Only shown if running in desktop Electron app, returns null in browser) */}
         <TitleBar />
 
@@ -949,10 +1397,27 @@ export default function App() {
           }}
           onDeployWebsite={handleDeployWebsite}
           isDeploying={isDeploying}
-          notificationCount={urgentTicketCount}
           currentUser={currentUser}
           onLogout={() => setIsLogoutConfirmOpen(true)}
           onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
+          notifications={notifications}
+          onMarkNotificationRead={handleMarkNotificationRead}
+          onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+          onClearNotifications={handleClearNotifications}
+          onSelectNotificationTicket={(ticketId) => {
+            const t = tickets.find((x) => x.id === ticketId);
+            if (t) {
+              handleSelectTicket(t);
+            }
+          }}
+          showMobileBack={activeTab !== 'dashboard' && activeTab !== 'portal'}
+          onMobileBack={() => {
+            const ev = new CustomEvent('abc_mobile_back', { cancelable: true });
+            const notCancelled = window.dispatchEvent(ev);
+            if (notCancelled) {
+              setActiveTab(currentUser?.role === 'employee' && !isITDept(currentUser) ? 'portal' : 'dashboard');
+            }
+          }}
         />
 
         {/* View Container */}
@@ -963,9 +1428,13 @@ export default function App() {
               currentUser={currentUser}
               myTickets={userTickets}
               kbArticles={kbArticles}
-              onOpenCreateTicket={() => setIsCreateTicketOpen(true)}
+              onOpenCreateTicket={(prefill) => {
+                setCreateTicketPrefill(prefill || null);
+                setIsCreateTicketOpen(true);
+              }}
               onSelectTicket={handleSelectTicket}
               onOpenArticle={(art) => setSelectedKbArticle(art)}
+              onNavigateToTab={(tab) => setActiveTab(tab)}
             />
           )}
 
@@ -995,16 +1464,29 @@ export default function App() {
           {activeTab === 'dashboard' && (currentUser.role !== 'employee' || isITDept(currentUser)) && (
             <OverviewDashboard
               metrics={metrics}
-              tickets={tickets}
+              tickets={userTickets}
+              allTickets={tickets}
+              isITAdmin={isITAdmin}
+              currentUser={currentUser}
               services={services}
               careers={careers}
               partners={trustedPartners}
+              teamMembers={teamMembers}
               onSelectTicket={handleSelectTicket}
               onOpenCreateTicket={() => setIsCreateTicketOpen(true)}
               onNavigateToTab={(tab, subTab) => {
                 setActiveTab(tab);
                 if (subTab) setCmsSubTab(subTab);
               }}
+            />
+          )}
+
+          {/* Facilities & Work Orders Operations Console (Enterprise Console for Field Ops, Dispatch & Approvals) */}
+          {activeTab === 'facilities' && (
+            <FacilitiesConsole
+              currentUser={currentUser}
+              isAdmin={isITAdmin}
+              onShowToast={showToast}
             />
           )}
 
@@ -1028,27 +1510,46 @@ export default function App() {
             />
           )}
 
-          {/* Team Management (Accessible by Admin, IT Support, and IT Department) */}
-          {activeTab === 'team' && (currentUser.role === 'admin' || currentUser.role === 'it_support' || isITDept(currentUser)) && (
+          {/* Team Management (Accessible only by Admin role) */}
+          {activeTab === 'team' && isITAdmin && (
             <TeamManagement
               teamMembers={teamMembers}
+              currentUser={currentUser}
+              isAdmin={isITAdmin}
               onAddMember={handleAddTeamMember}
               onUpdateMember={handleUpdateTeamMember}
               onDeleteMember={handleDeleteTeamMember}
             />
           )}
 
-          {/* Settings View (Accessible by Admin and IT Department) */}
-          {activeTab === 'settings' && (currentUser.role === 'admin' || isITDept(currentUser)) && (
+          {/* Settings View (Accessible exclusively by Admin role) */}
+          {activeTab === 'settings' && isITAdmin && (
             <SettingsView
               theme={theme}
               setTheme={setTheme}
+              currentUser={currentUser}
+              isAdmin={isITAdmin}
               onShowToast={showToast}
             />
           )}
 
 
+
+
         </main>
+
+        {/* Mobile Bottom Navigation Bar (iOS & Android) */}
+        <BottomNavBar
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          cmsSubTab={cmsSubTab}
+          setCmsSubTab={setCmsSubTab}
+          ticketCount={userTickets.filter((t) => t.status !== 'Resolved').length}
+          theme={theme}
+          setTheme={setTheme}
+          currentUser={currentUser}
+          onLogout={() => setIsLogoutConfirmOpen(true)}
+        />
       </div>
 
       {/* 3. Global Overlays & Modals */}
@@ -1083,10 +1584,14 @@ export default function App() {
 
       <CreateTicketModal
         isOpen={isCreateTicketOpen}
-        onClose={() => setIsCreateTicketOpen(false)}
+        onClose={() => {
+          setIsCreateTicketOpen(false);
+          setCreateTicketPrefill(null);
+        }}
         onCreateTicket={handleCreateTicket}
         currentUser={currentUser}
         teamMembers={teamMembers}
+        initialData={createTicketPrefill}
       />
 
       <QuickSearchModal
@@ -1116,6 +1621,7 @@ export default function App() {
         onCancel={() => setIsLogoutConfirmOpen(false)}
       />
 
+      <WellnessBreakReminder />
       <NotificationToast toast={toast} onClose={() => setToast(null)} />
     </div>
   );

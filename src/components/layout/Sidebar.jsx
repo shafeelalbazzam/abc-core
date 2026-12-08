@@ -6,6 +6,7 @@ import {
   Users,
   Settings,
   Building2,
+  FileSpreadsheet,
   ChevronLeft,
   ChevronRight,
   Sun,
@@ -19,7 +20,10 @@ import {
   SlidersHorizontal,
   Layers,
   Briefcase,
-  Handshake
+  Handshake,
+  Plus,
+  Wrench,
+  Receipt
 } from 'lucide-react';
 
 export default function Sidebar({
@@ -40,11 +44,20 @@ export default function Sidebar({
 
   const userDept = (currentUser?.department || '').toLowerCase().trim();
   const userRole = (currentUser?.role || '').toLowerCase().trim();
+  const userEmail = (currentUser?.email || '').toLowerCase().trim();
+
+  const isAdmin =
+    role === 'admin' ||
+    userRole === 'admin' ||
+    userRole.includes('admin') ||
+    userEmail.startsWith('admin@');
+
   const isITDepartment =
     userDept === 'it' ||
     userDept === 'it department' ||
     userDept.includes('it department') ||
     userDept.startsWith('it') ||
+    userRole.includes('site engineer') ||
     userRole.includes('it') ||
     userRole.includes('admin') ||
     userRole === 'it_support';
@@ -68,7 +81,11 @@ export default function Sidebar({
               badge: ticketCount,
               badgeClass: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30',
             },
-
+            {
+              id: 'facilities',
+              label: 'Facilities Operations',
+              icon: Building2,
+            },
           ]
         }
       ];
@@ -94,14 +111,14 @@ export default function Sidebar({
       ];
     }
 
-    // Admin & IT Department roles have full features access
-    return [
+    // Build navigation items
+    const navSections = [
       {
         heading: 'OPERATIONS',
         items: [
           {
             id: 'dashboard',
-            label: 'Command Center',
+            label: 'Dashboard',
             icon: LayoutDashboard,
           },
           {
@@ -113,7 +130,13 @@ export default function Sidebar({
               ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40 animate-pulse'
               : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30',
           },
-
+          {
+            id: 'facilities',
+            label: 'Facilities & Work Orders',
+            icon: Building2,
+            badge: 'CONSOLE',
+            badgeClass: 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold',
+          },
         ]
       },
       {
@@ -130,9 +153,13 @@ export default function Sidebar({
             ]
           },
         ]
-      },
-      {
-        heading: 'ORGANIZATION',
+      }
+    ];
+
+    // Only Admin can see and manage Staff Directory and System Settings
+    if (isAdmin) {
+      navSections.push({
+        heading: 'ADMINISTRATION & SYSTEM',
         items: [
           {
             id: 'team',
@@ -145,15 +172,17 @@ export default function Sidebar({
             icon: Settings,
           },
         ]
-      }
-    ];
+      });
+    }
+
+    return navSections;
   };
 
   const sections = getNavSections();
 
   return (
     <aside
-      className={`h-full bg-white dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 flex flex-col justify-between shrink-0 select-none transition-all duration-200 ${isCollapsed ? 'w-16' : 'w-64'
+      className={`hidden md:flex h-full bg-white dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 flex-col justify-between shrink-0 select-none transition-all duration-200 ${isCollapsed ? 'w-16' : 'w-64'
         }`}
     >
       {/* 1. Constant Top Brand Logo Header (Fixed & Never Scrolls) */}
@@ -254,17 +283,25 @@ export default function Sidebar({
                     {item.subItems && isActive && !isCollapsed && (
                       <div className="ml-6 pl-2.5 border-l border-neutral-200 dark:border-neutral-800 space-y-1 py-1">
                         {item.subItems.map((sub) => {
-                          const isSubActive = cmsSubTab === sub.id;
+                          const SubIcon = sub.icon;
+                          const isSubActive = item.id === 'cms' ? cmsSubTab === sub.id : false;
+
                           return (
                             <button
                               key={sub.id}
-                              onClick={() => setCmsSubTab(sub.id)}
-                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors ${isSubActive
+                              type="button"
+                              onClick={() => {
+                                if (item.id === 'cms') {
+                                  setCmsSubTab(sub.id);
+                                }
+                              }}
+                              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs transition-colors cursor-pointer ${isSubActive
                                 ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-neutral-800 font-semibold border border-emerald-200/50 dark:border-emerald-500/20'
                                 : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800'
                                 }`}
                             >
-                              <span>{sub.label}</span>
+                              {SubIcon && <SubIcon className="w-3.5 h-3.5 shrink-0 opacity-70" />}
+                              <span className="truncate">{sub.label}</span>
                             </button>
                           );
                         })}

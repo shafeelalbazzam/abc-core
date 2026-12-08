@@ -87,6 +87,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
             lowerDept === 'it department' ||
             lowerDept.includes('it department') ||
             lowerDept.startsWith('it') ||
+            lowerRole.includes('site engineer') ||
             lowerRole.includes('it support') ||
             lowerRole.includes('software engineer') ||
             lowerRole.includes('it admin') ||
@@ -98,14 +99,14 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
           const isSupport = !isAdmin && isITDept;
 
           let assignedRole = 'employee';
-          let allowedTabs = ['portal', 'tickets',];
+          let allowedTabs = ['portal', 'tickets', 'converter'];
 
           if (isAdmin) {
             assignedRole = 'admin';
-            allowedTabs = ['dashboard', 'tickets', 'cms', 'team', 'settings'];
+            allowedTabs = ['dashboard', 'tickets', 'converter', 'cms', 'team', 'settings'];
           } else if (isSupport) {
             assignedRole = 'it_support';
-            allowedTabs = ['dashboard', 'tickets', 'cms', 'team', 'settings'];
+            allowedTabs = ['dashboard', 'tickets', 'converter', 'cms'];
           }
 
           setIsLoading(false);
@@ -128,9 +129,18 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
         }
       }
 
-      // 2. Secondary: Check local in-memory teamMembers
-      const foundTeam = teamMembers.find(
-        (m) => m.email.toLowerCase() === cleanEmail
+      // 2. Secondary: Check local in-memory & stored teamMembers
+      const localTeam = teamMembers && teamMembers.length > 0
+        ? teamMembers
+        : (() => {
+          try {
+            return JSON.parse(localStorage.getItem('abc_team_members') || '[]');
+          } catch {
+            return [];
+          }
+        })();
+      const foundTeam = localTeam.find(
+        (m) => (m.email || '').toLowerCase().trim() === cleanEmail
       );
       if (foundTeam) {
         if (foundTeam.password && foundTeam.password !== cleanPassword) {
@@ -155,6 +165,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
           lowerDept === 'it department' ||
           lowerDept.includes('it department') ||
           lowerDept.startsWith('it') ||
+          lowerRole.includes('site engineer') ||
           lowerRole.includes('it support') ||
           lowerRole.includes('software engineer') ||
           lowerRole.includes('it admin') ||
@@ -166,13 +177,13 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
         const isSupport = !isAdmin && isITDept;
 
         let assignedRole = 'employee';
-        let allowedTabs = ['portal', 'tickets', 'facilities'];
+        let allowedTabs = ['portal', 'tickets', 'converter'];
         if (isAdmin) {
           assignedRole = 'admin';
-          allowedTabs = ['dashboard', 'tickets', 'facilities', 'cms', 'team', 'settings'];
+          allowedTabs = ['dashboard', 'tickets', 'converter', 'cms', 'team', 'settings'];
         } else if (isSupport) {
           assignedRole = 'it_support';
-          allowedTabs = ['dashboard', 'tickets', 'facilities', 'cms', 'team', 'settings'];
+          allowedTabs = ['dashboard', 'tickets', 'converter', 'cms'];
         }
 
         setIsLoading(false);

@@ -1,14 +1,21 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { CheckCircle2, AlertCircle, Info, X, LogIn, LogOut, Trash2 } from 'lucide-react';
+import { playAlertSound } from '../../utils/alertSound';
 
 export default function NotificationToast({ toast, onClose }) {
-  if (!toast) return null;
-
-  const isObject = typeof toast === 'object';
-  const message = isObject ? toast.message : toast;
+  const isObject = Boolean(toast && typeof toast === 'object');
+  const message = toast ? (isObject ? toast.message : toast) : '';
   const title = isObject && toast.title ? toast.title : null;
   const type = isObject && toast.type ? toast.type : 'success';
   const icon = isObject && toast.icon ? toast.icon : null;
+
+  useEffect(() => {
+    if (toast) {
+      playAlertSound(type);
+    }
+  }, [toast, type]);
+
+  if (!toast) return null;
 
   const renderIcon = () => {
     if (icon === 'login') {
@@ -60,9 +67,9 @@ export default function NotificationToast({ toast, onClose }) {
   };
 
   return (
-    <div className="fixed top-5 right-5 z-[9999] max-w-md pointer-events-auto transition-all duration-300">
+    <div className="fixed top-4 left-3 right-3 sm:left-auto sm:top-5 sm:right-5 z-[9999] sm:max-w-md pointer-events-auto transition-all duration-300">
       <div
-        className={`flex items-start gap-3.5 p-4 bg-neutral-900/95 dark:bg-neutral-900/95 text-white rounded-xl shadow-2xl border border-neutral-700/80 backdrop-blur-md ${getBorderAccent()} animate-in fade-in slide-in-from-top-4 duration-200`}
+        className={`flex items-start gap-3.5 p-4 bg-neutral-900/95 text-white rounded-xl shadow-2xl border border-neutral-700/80 backdrop-blur-md ${getBorderAccent()} animate-alert-blink`}
         role="alert"
       >
         {renderIcon()}

@@ -46,7 +46,6 @@ export default function TicketDetailModal({
 }) {
   const { isAlerting, handleBackdropClick } = useWindowsModalAlert();
   const [replyText, setReplyText] = useState('');
-  const [isInternalNote, setIsInternalNote] = useState(false);
   const [isResolving, setIsResolving] = useState(false);
   const [resolutionSummary, setResolutionSummary] = useState('');
   const [rating, setRating] = useState(5);
@@ -61,20 +60,29 @@ export default function TicketDetailModal({
   const [editingNoteText, setEditingNoteText] = useState('');
   const [noteToDelete, setNoteToDelete] = useState(null);
 
-  // Filter ONLY IT Department staff members for assignment
-  const itStaffMembers = teamMembers.filter((m) => {
+  // Filter STRICTLY IT Department staff members only for incident assignment
+  const itStaffMembers = (teamMembers || []).filter((m) => {
     const dept = (m.department || '').toLowerCase().trim();
     const role = (m.role || '').toLowerCase().trim();
+    // Exclude non-IT departments
+    if (
+      dept === 'finance & accounts' ||
+      dept.includes('finance') ||
+      dept === 'hr' ||
+      dept.includes('facilities') ||
+      dept.includes('facility')
+    ) {
+      return false;
+    }
     return (
       dept === 'it' ||
       dept === 'it department' ||
-      dept.includes('it') ||
-      role.includes('it') ||
-      role.includes('support') ||
-      role.includes('software') ||
-      role.includes('engineer') ||
-      role.includes('admin') ||
-      role.includes('developer')
+      dept.startsWith('it') ||
+      dept.includes('it department') ||
+      role.includes('it support') ||
+      role.includes('software engineer') ||
+      role.includes('it admin') ||
+      role === 'it_support'
     );
   });
 
@@ -137,8 +145,10 @@ export default function TicketDetailModal({
 
     onAddReply(ticket.id, {
       content: replyText.trim(),
-      isInternal: currentUserRole === 'support' ? isInternalNote : false,
+      isInternal: false,
+      isSelfNote: false,
       author: getDynamicAuthor(),
+      authorEmail: currentUser?.email || '',
       role: getDynamicRole(),
       time: 'Just now'
     });
@@ -166,36 +176,9 @@ export default function TicketDetailModal({
     setIsResolving(false);
   };
 
-  const getPlaybookAdvice = (category) => {
-    switch (category) {
-      case 'Network & VPN':
-        return {
-          title: 'VPN / Gateway Saturation Playbook',
-          text: 'Common root cause: APAC Cluster AP-02 memory overflow or home DNS cache timeouts. Run `ipconfig /flushdns` on client machine or re-route gateway tunnel to secondary node.',
-          quickFix: 'We identified high memory saturation on gateway cluster AP-02. We cleared the routing table and re-routed your connection through the secondary gateway. Please reconnect now.'
-        };
-      case 'Website CMS Bug':
-        return {
-          title: 'CMS Upload & Payload Playbook',
-          text: 'Error 413 indicates client_max_body_size limit in Nginx reverse proxy. Verify image WebP compression is below 8 MB.',
-          quickFix: 'The image exceeded the 5 MB direct proxy buffer. We have increased the CDN edge buffer to 15 MB. Please retry uploading your asset.'
-        };
-      case 'Software & Licenses':
-        return {
-          title: 'License Provisioning Playbook',
-          text: 'Check Adobe Admin Console or Okta SSO group membership. Verify manager email approval in ticket attachments.',
-          quickFix: 'Adobe Creative Cloud enterprise seat has been provisioned to your corporate email. Please sign out and sign back in to activate your apps.'
-        };
-      default:
-        return {
-          title: 'Standard Diagnostics Playbook',
-          text: 'Confirm device OS version, employee workstation ID, and verify if user has rebooted since password/permission sync.',
-          quickFix: 'We verified the system logs and updated your account profile permissions. Please reboot your workstation once to apply changes.'
-        };
-    }
-  };
 
-  const playbook = getPlaybookAdvice(ticket.category);
+
+
 
   return (
     <div
@@ -412,16 +395,13 @@ export default function TicketDetailModal({
                     return (
                       <div
                         key={reply.id}
-                        className={`p-4 rounded-lg border space-y-1.5 ${reply.isInternal
-                          ? 'bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/40 text-amber-950 dark:text-amber-200'
-                          : reply.author?.includes('Support')
-                            ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40 text-emerald-950 dark:text-emerald-200'
-                            : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 shadow-2xs'
+                        className={`p-4 rounded-lg border space-y-1.5 ${reply.author?.includes('Support')
+                          ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40 text-emerald-950 dark:text-emerald-200'
+                          : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 shadow-2xs'
                           }`}
                       >
                         <div className="flex items-center justify-between text-xs font-mono">
                           <span className="font-bold text-neutral-900 dark:text-neutral-200 flex items-center gap-2">
-                            {reply.isInternal && <Lock className="w-3.5 h-3.5 text-amber-500" />}
                             {formatMsgAuthor(reply.author)}
                             <span className="text-neutral-500 font-normal">({reply.role})</span>
                             {reply.edited && (
@@ -509,20 +489,8 @@ export default function TicketDetailModal({
               <form onSubmit={handleSend} className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-mono font-bold uppercase text-neutral-600 dark:text-neutral-400">
-                    Add Response
+                    Conversation
                   </span>
-
-                  {currentUserRole === 'support' && (
-                    <label className="flex items-center gap-2 text-xs font-mono cursor-pointer text-amber-600 dark:text-amber-400">
-                      <input
-                        type="checkbox"
-                        checked={isInternalNote}
-                        onChange={(e) => setIsInternalNote(e.target.checked)}
-                        className="rounded accent-amber-500"
-                      />
-                      <span>Internal staff note only</span>
-                    </label>
-                  )}
                 </div>
 
                 <div className="relative flex items-center bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg focus-within:border-emerald-500 dark:focus-within:border-emerald-500 transition-colors p-1.5 pr-2 gap-2 shadow-2xs">
@@ -536,7 +504,7 @@ export default function TicketDetailModal({
                         handleSend(e);
                       }
                     }}
-                    placeholder="Type response here (Enter to send)..."
+                    placeholder="Message"
                     className="flex-1 bg-transparent border-0 p-2 text-sm text-neutral-900 dark:text-neutral-200 placeholder-neutral-500 focus:outline-none resize-none font-sans min-h-[46px] max-h-32"
                   />
 
@@ -554,19 +522,7 @@ export default function TicketDetailModal({
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-neutral-400 font-mono px-1">
-                  <span>Press <kbd className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 text-[10px]">Enter ↵</kbd> to send • <kbd className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 text-[10px]">Shift+Enter</kbd> for new line</span>
 
-                  {currentUserRole === 'support' && (
-                    <button
-                      type="button"
-                      onClick={() => handleCannedResponse(playbook.quickFix)}
-                      className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-mono font-semibold"
-                    >
-                      + Insert Playbook Fix
-                    </button>
-                  )}
-                </div>
               </form>
             </div>
           </div>
@@ -589,15 +545,7 @@ export default function TicketDetailModal({
             </div>
 
             {/* Playbook Advisor */}
-            <div className="border border-emerald-200 dark:border-neutral-800 rounded-lg p-4 bg-emerald-50/50 dark:bg-neutral-950 space-y-2.5 shadow-2xs">
-              <div className="flex items-center gap-2 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                <Sparkles className="w-4 h-4" />
-                <span>{playbook.title}</span>
-              </div>
-              <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
-                {playbook.text}
-              </p>
-            </div>
+
 
             {/* Assignee Control (IT Department Personnel Only) */}
             {currentUserRole === 'support' && (

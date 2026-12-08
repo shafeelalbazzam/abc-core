@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Search,
   Plus,
@@ -28,6 +28,7 @@ import {
   Mail,
   MailOpen,
   Edit,
+  ArrowLeft,
   Trash2,
   RefreshCw
 } from 'lucide-react';
@@ -63,7 +64,19 @@ export default function TicketManagement({
   const [selectedPriority, setSelectedPriority] = useState('All');
   const [selectedReadFilter, setSelectedReadFilter] = useState('all'); // 'all' | 'unread' | 'read'
   const [selectedTicketId, setSelectedTicketId] = useState(tickets[0]?.id || null);
+  const [showMobileDetail, setShowMobileDetail] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+
+  useEffect(() => {
+    const onMobileBack = (e) => {
+      if (showMobileDetail) {
+        e.preventDefault();
+        setShowMobileDetail(false);
+      }
+    };
+    window.addEventListener('abc_mobile_back', onMobileBack);
+    return () => window.removeEventListener('abc_mobile_back', onMobileBack);
+  }, [showMobileDetail]);
 
   // Edit and Delete State
   const [editingTicket, setEditingTicket] = useState(null);
@@ -82,7 +95,6 @@ export default function TicketManagement({
 
   // Inspector States
   const [replyText, setReplyText] = useState('');
-  const [isInternalNote, setIsInternalNote] = useState(false);
   const [isResolving, setIsResolving] = useState(false);
   const [resolutionSummary, setResolutionSummary] = useState('');
   const [rating, setRating] = useState(5);
@@ -90,6 +102,23 @@ export default function TicketManagement({
 
   // Active selected ticket
   const activeTicket = tickets.find((t) => t.id === selectedTicketId) || tickets[0] || null;
+
+  const isITDept = (user) => {
+    if (!user) return false;
+    const d = (user.department || '').toLowerCase().trim();
+    const r = (user.role || '').toLowerCase().trim();
+    return (
+      user.role === 'admin' ||
+      d === 'it' ||
+      d === 'it department' ||
+      d.includes('it department') ||
+      d.startsWith('it') ||
+      r.includes('site engineer') ||
+      r.includes('it') ||
+      r.includes('admin') ||
+      r === 'it_support'
+    );
+  };
 
   // Filtering
   const filteredTickets = tickets.filter((t) => {
@@ -151,7 +180,7 @@ export default function TicketManagement({
   });
 
   const statuses = [
-    { id: 'All', label: 'All Statuses' },
+    { id: 'All', label: 'All' },
     { id: 'Open', label: 'Open' },
     { id: 'In Progress', label: 'In Progress' },
     { id: 'Waiting on Customer', label: 'Waiting' },
@@ -258,8 +287,10 @@ export default function TicketManagement({
     if (onAddReply) {
       onAddReply(activeTicket.id, {
         content: replyText.trim(),
-        isInternal: currentUserRole === 'support' ? isInternalNote : false,
+        isInternal: false,
+        isSelfNote: false,
         author: getDynamicAuthor(),
+        authorEmail: currentUser?.email || '',
         role: getDynamicRole(),
         time: 'Just now'
       });
@@ -286,68 +317,9 @@ export default function TicketManagement({
     setIsResolving(false);
   };
 
-  const getPlaybook = (category) => {
-    switch (category) {
-      case 'Mail':
-        return {
-          title: 'Exchange Online & Outlook Sync Diagnostics',
-          fix: 'Rebuilt cached Exchange mode OST profile, cleared stale SMTP authentication tokens, and re-synced Microsoft 365 mailbox.'
-        };
-      case 'Hardware':
-        return {
-          title: 'Workstation & Peripheral Diagnostics',
-          fix: 'Tested hardware bus diagnostics, re-seated display docking interconnects, and updated OEM firmware drivers.'
-        };
-      case 'Software':
-        return {
-          title: 'Enterprise Software & Licensing Troubleshooting',
-          fix: 'Cleared application runtime cache, verified SCIM license assignment, and pushed latest certified application build.'
-        };
-      case 'Network':
-      case 'Network & VPN':
-        return {
-          title: 'ZTNA Gateway & Core Switching Resolution',
-          fix: 'Rerouted client subnet to Secondary Standby Tunnel B. Flushed local workstation DNS with ipconfig /flushdns.'
-        };
-      case 'Other':
-        return {
-          title: 'General IT Incident Resolution',
-          fix: 'Conducted end-to-end service diagnostics, resolved configuration mismatch, and confirmed normal operation with requester.'
-        };
-      case 'Software & APIs':
-        return {
-          title: 'ERP Webhook & Reverse Proxy Timeout (502/504)',
-          fix: 'Extended proxy_read_timeout to 60s on Nginx reverse proxy. Restarted failing Node.js webhook worker pod.'
-        };
-      case 'Software & Licenses':
-        return {
-          title: 'Adobe / Figma Enterprise Provisioning',
-          fix: 'Allocated enterprise seat in Adobe Admin Console. Pushed product profile token through Okta SCIM sync.'
-        };
-      case 'Identity & SSO':
-        return {
-          title: 'Okta SSO / Azure AD Token Cache Desync',
-          fix: 'Cleared cached credentials in Windows Credential Manager. Revoked stale refresh token in Okta Directory.'
-        };
-      case 'Database & Backend':
-        return {
-          title: 'PostgreSQL PgBouncer Connection Saturation',
-          fix: 'Terminated leaked idle transactions and bumped max_client_conn on primary database pool.'
-        };
-      case 'DevOps & Cloud':
-        return {
-          title: 'Kubernetes Pod CPU Throttle & Memory Leak',
-          fix: 'Triggered horizontal pod autoscaler (HPA) rollout and deployed patched container tag with regex fix.'
-        };
-      default:
-        return {
-          title: 'Enterprise Software Diagnostics',
-          fix: 'Verified service uptime logs, refreshed user directory privileges, and validated endpoint connectivity.'
-        };
-    }
-  };
 
-  const currentPlaybook = getPlaybook(activeTicket?.category);
+
+
 
   const handleUploadToActiveTicket = (e) => {
     const files = e.target.files;
@@ -378,18 +350,19 @@ export default function TicketManagement({
   return (
     <div className="flex-1 flex h-full overflow-hidden bg-slate-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-200 transition-colors">
       {/* LEFT PANE: High-Density Ticket List (Master) */}
-      <div className="w-full md:w-96 lg:w-[440px] flex flex-col border-r border-neutral-200 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-950">
+      <div className={`${showMobileDetail ? 'hidden md:flex' : 'flex'} w-full md:w-96 lg:w-[440px] flex-col border-r border-neutral-200 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-950`}>
         {/* Filter & Search Bar */}
         <div className="p-3.5 border-b border-neutral-200 dark:border-neutral-800 space-y-3 bg-neutral-50/50 dark:bg-neutral-900/40">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-mono font-bold tracking-wider text-neutral-700 dark:text-neutral-300 uppercase">
-                {currentUserRole === 'employee' ? 'My Incidents' : 'Incident Queue'} ({sortedTickets.length})
+                {currentUserRole === 'employee'
+                  ? 'My Incidents'
+                  : currentUser?.role === 'admin' || (currentUser?.email && currentUser.email.toLowerCase().startsWith('admin@'))
+                    ? 'All Incidents Queue'
+                    : `My Assigned Incidents`} ({sortedTickets.length})
               </span>
-              <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 text-[10px] font-mono text-emerald-700 dark:text-emerald-300 font-semibold" title="Live Supabase Realtime synchronization active">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>Realtime</span>
-              </span>
+
 
               {onRefreshTickets && (
                 <button
@@ -400,7 +373,7 @@ export default function TicketManagement({
                   title="Sync incidents from Supabase now"
                 >
                   <RefreshCw className={`w-3 h-3 ${isRefreshingTickets ? 'animate-spin text-emerald-500' : 'text-neutral-400'}`} />
-                  <span>{isRefreshingTickets ? 'Syncing...' : 'Sync'}</span>
+                  <span>{isRefreshingTickets ? 'Loading...' : 'Refresh'}</span>
                 </button>
               )}
               {unreadTotalCount > 0 && (
@@ -683,6 +656,7 @@ export default function TicketManagement({
                 key={ticket.id}
                 onClick={() => {
                   setSelectedTicketId(ticket.id);
+                  setShowMobileDetail(true);
                   if (ticket.isUnread && onToggleReadTicket) {
                     onToggleReadTicket(ticket.id, false);
                   }
@@ -755,10 +729,18 @@ export default function TicketManagement({
 
       {/* RIGHT PANE: Instant Live Ticket Inspector (Detail) */}
       {activeTicket ? (
-        <div className="flex-1 flex flex-col h-full overflow-hidden bg-neutral-50/40 dark:bg-neutral-950">
+        <div className={`${showMobileDetail ? 'flex' : 'hidden md:flex'} flex-1 flex-col h-full overflow-hidden bg-neutral-50/40 dark:bg-neutral-950`}>
           {/* Inspector Header */}
-          <div className="px-6 py-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between shrink-0 bg-white dark:bg-neutral-900/40">
-            <div className="flex items-center gap-3">
+          <div className="px-3 sm:px-6 py-2.5 sm:py-3.5 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-white dark:bg-neutral-900/40">
+            <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowMobileDetail(false)}
+                className="md:hidden flex items-center gap-1 px-2.5 py-1 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back</span>
+              </button>
               <span className="text-xs font-mono font-bold text-neutral-800 dark:text-neutral-200 px-2.5 py-1 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700">
                 {activeTicket.id}
               </span>
@@ -832,11 +814,11 @@ export default function TicketManagement({
           </div>
 
           {/* Inspector Content Body: Master Stream + Sidebar */}
-          <div className="flex-1 flex overflow-hidden">
+          <div className="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
             {/* Conversation Stream */}
-            <div className="flex-1 flex flex-col overflow-hidden border-r border-neutral-200 dark:border-neutral-800">
+            <div className="flex-1 flex flex-col min-h-[380px] lg:min-h-0 lg:overflow-hidden lg:border-r border-neutral-200 dark:border-neutral-800">
               {/* Ticket Headline Banner */}
-              <div className="p-6 border-b border-neutral-200 dark:border-neutral-800/80 bg-white dark:bg-neutral-900/20 space-y-2">
+              <div className="p-3.5 sm:p-6 border-b border-neutral-200 dark:border-neutral-800/80 bg-white dark:bg-neutral-900/20 space-y-2">
                 <h2 className="text-lg font-bold text-neutral-900 dark:text-white tracking-tight">
                   {activeTicket.subject}
                 </h2>
@@ -954,26 +936,18 @@ export default function TicketManagement({
 
                     {/* Messages under this Date */}
                     {group.messages.map((msg) => {
-                      if (currentUserRole === 'employee' && msg.isInternal) return null;
                       const isBeingEdited = editingNoteId === msg.id;
 
                       return (
                         <div
                           key={msg.id}
-                          className={`p-4 rounded-lg text-sm space-y-2 ${msg.isInternal
-                            ? 'bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 text-amber-950 dark:text-amber-200'
-                            : msg.content.includes('✅ RESOLUTION')
-                              ? 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-emerald-950 dark:text-emerald-200'
-                              : 'bg-white dark:bg-neutral-900/90 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 shadow-2xs'
+                          className={`p-4 rounded-lg text-sm space-y-2 ${msg.content.includes('✅ RESOLUTION')
+                            ? 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-emerald-950 dark:text-emerald-200'
+                            : 'bg-white dark:bg-neutral-900/90 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 shadow-2xs'
                             }`}
                         >
                           <div className="flex items-center justify-between text-xs font-mono">
                             <div className="flex items-center gap-2">
-                              {msg.isInternal && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-amber-500 text-neutral-950">
-                                  STAFF INTERNAL
-                                </span>
-                              )}
                               <span className="font-bold text-neutral-900 dark:text-white">{formatMsgAuthor(msg.author)}</span>
                               <span className="text-neutral-500">({msg.role})</span>
                               {msg.edited && (
@@ -1090,129 +1064,47 @@ export default function TicketManagement({
 
               {/* Bottom Reply Composer */}
               <div className="p-4 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/40 space-y-3">
-                {currentUserRole === 'support' ? (
-                  <>
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setIsInternalNote(false)}
-                          className={`px-3 py-1 rounded text-xs font-semibold transition-colors ${!isInternalNote
-                            ? 'bg-neutral-900 text-white dark:bg-neutral-800'
-                            : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
-                            }`}
-                        >
-                          Public Reply to Requester
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsInternalNote(true)}
-                          className={`px-3 py-1 rounded text-xs font-semibold transition-colors ${isInternalNote
-                            ? 'bg-amber-600 text-white'
-                            : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
-                            }`}
-                        >
-                          Private Staff Note
-                        </button>
-                      </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono text-xs font-bold text-neutral-600 dark:text-neutral-400 uppercase">
+                    Conversation
+                  </span>
+                </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setReplyText(currentPlaybook.fix)}
-                        className="text-xs font-mono text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-semibold"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" /> Insert Playbook Fix
-                      </button>
-                    </div>
+                <form onSubmit={handleSendReply} className="space-y-1.5">
+                  <div className="relative flex items-center bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg focus-within:border-emerald-500 dark:focus-within:border-emerald-500 transition-colors p-1.5 pr-2 gap-2 shadow-2xs">
+                    <textarea
+                      rows={2}
+                      placeholder="Type your message here (Enter to send)..."
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendReply(e);
+                        }
+                      }}
+                      className="flex-1 bg-transparent border-0 p-2 text-sm text-neutral-900 dark:text-white placeholder-neutral-500 focus:outline-none resize-none font-sans min-h-[46px] max-h-32"
+                    />
 
-                    <form onSubmit={handleSendReply} className="space-y-1.5">
-                      <div className="relative flex items-center bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg focus-within:border-emerald-500 dark:focus-within:border-emerald-500 transition-colors p-1.5 pr-2 gap-2 shadow-2xs">
-                        <textarea
-                          rows={2}
-                          placeholder={isInternalNote ? "Write private staff note (Enter to send)..." : "Type reply to requester (Enter to send)..."}
-                          value={replyText}
-                          onChange={(e) => setReplyText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
-                              e.preventDefault();
-                              handleSendReply(e);
-                            }
-                          }}
-                          className="flex-1 bg-transparent border-0 p-2 text-sm text-neutral-900 dark:text-white placeholder-neutral-500 focus:outline-none resize-none font-sans min-h-[46px] max-h-32"
-                        />
-
-                        <button
-                          type="submit"
-                          disabled={!replyText.trim()}
-                          className={`px-3 py-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-bold transition-all shrink-0 self-end mb-0.5 ${replyText.trim()
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs cursor-pointer'
-                            : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-600 cursor-not-allowed'
-                            }`}
-                          title="Press Enter to send (or click here)"
-                        >
-                          <Send className="w-4 h-4" />
-                          <span className="hidden sm:inline">{isInternalNote ? 'Save Note' : 'Send'}</span>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] text-neutral-400 font-mono px-1">
-                        <span>Press <kbd className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 text-[10px]">Enter ↵</kbd> to send • <kbd className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 text-[10px]">Shift+Enter</kbd> for new line</span>
-                      </div>
-                    </form>
-                  </>
-                ) : (
-                  <form onSubmit={handleSendReply} className="space-y-1.5">
-                    <div className="relative flex items-center bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg focus-within:border-emerald-500 dark:focus-within:border-emerald-500 transition-colors p-1.5 pr-2 gap-2 shadow-2xs">
-                      <textarea
-                        rows={2}
-                        placeholder="Reply to IT engineer (Enter to send)..."
-                        value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            handleSendReply(e);
-                          }
-                        }}
-                        className="flex-1 bg-transparent border-0 p-2 text-sm text-neutral-900 dark:text-white placeholder-neutral-500 focus:outline-none resize-none font-sans min-h-[46px] max-h-32"
-                      />
-
-                      <button
-                        type="submit"
-                        disabled={!replyText.trim()}
-                        className={`px-3 py-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-bold transition-all shrink-0 self-end mb-0.5 ${replyText.trim()
-                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs cursor-pointer'
-                          : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-600 cursor-not-allowed'
-                          }`}
-                        title="Press Enter to send (or click here)"
-                      >
-                        <Send className="w-4 h-4" />
-                        <span className="hidden sm:inline">Send</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[11px] text-neutral-400 font-mono px-1">
-                      <span>Press <kbd className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 text-[10px]">Enter ↵</kbd> to send • <kbd className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 text-[10px]">Shift+Enter</kbd> for new line</span>
-                    </div>
-                  </form>
-                )}
+                    <button
+                      type="submit"
+                      disabled={!replyText.trim()}
+                      className={`px-3 py-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-bold transition-all shrink-0 self-end mb-0.5 ${replyText.trim()
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs cursor-pointer'
+                        : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-600 cursor-not-allowed'
+                        }`}
+                      title="Press Enter to send (or click here)"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span className="hidden sm:inline">Send</span>
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
 
             {/* Meta & Diagnostic Sidebar */}
-            <div className="w-72 p-4 space-y-5 text-xs font-mono border-l border-neutral-200 dark:border-neutral-800 overflow-y-auto shrink-0 bg-neutral-50/50 dark:bg-neutral-900/10">
-              {/* Playbook box */}
-              <div className="p-3.5 rounded border border-emerald-200 dark:border-neutral-800 bg-emerald-50/50 dark:bg-neutral-900/60 space-y-2">
-                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 block uppercase tracking-wider">
-                  DIAGNOSTIC PLAYBOOK
-                </span>
-                <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 block font-sans">
-                  {currentPlaybook.title}
-                </span>
-                <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed font-sans">
-                  {currentPlaybook.fix}
-                </p>
-              </div>
+            <div className="w-full lg:w-72 p-4 space-y-5 text-xs font-mono border-t lg:border-t-0 lg:border-l border-neutral-200 dark:border-neutral-800 lg:overflow-y-auto shrink-0 bg-neutral-50/50 dark:bg-neutral-900/10">
 
               {/* Requester info */}
               <div className="space-y-1.5">

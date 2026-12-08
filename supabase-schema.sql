@@ -177,93 +177,6 @@ CREATE POLICY "Public Insert Team" ON public.team_members FOR INSERT WITH CHECK 
 CREATE POLICY "Public Update Team" ON public.team_members FOR UPDATE USING (true);
 CREATE POLICY "Public Delete Team" ON public.team_members FOR DELETE USING (true);
 
--- =========================================================================
--- 7. FACILITIES MANAGEMENT TABLES (Spaces, Bookings & Maintenance Work Orders)
--- =========================================================================
-CREATE TABLE IF NOT EXISTS public.facilities (
-  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  name TEXT NOT NULL,
-  type TEXT DEFAULT 'Meeting Room',
-  building TEXT DEFAULT 'Al Bazzam HQ Tower',
-  floor TEXT DEFAULT '3rd Floor',
-  capacity INTEGER DEFAULT 10,
-  status TEXT DEFAULT 'Available',
-  image TEXT,
-  description TEXT,
-  amenities JSONB DEFAULT '[]'::jsonb,
-  operating_hours TEXT DEFAULT '08:00 AM - 07:00 PM',
-  lead_tech TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS public.facility_bookings (
-  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  facility_id TEXT,
-  facility_name TEXT NOT NULL,
-  title TEXT NOT NULL,
-  user_name TEXT NOT NULL,
-  user_email TEXT,
-  department TEXT,
-  date TEXT NOT NULL,
-  start_time TEXT NOT NULL,
-  end_time TEXT NOT NULL,
-  attendees INTEGER DEFAULT 1,
-  status TEXT DEFAULT 'Confirmed',
-  amenities_requested JSONB DEFAULT '[]'::jsonb,
-  notes TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS public.facility_requests (
-  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-  title TEXT NOT NULL,
-  category TEXT DEFAULT 'HVAC & Cooling',
-  facility_id TEXT,
-  location TEXT NOT NULL,
-  priority TEXT DEFAULT 'Medium',
-  status TEXT DEFAULT 'Requested',
-  requester_name TEXT NOT NULL,
-  requester_dept TEXT,
-  assigned_to TEXT,
-  description TEXT,
-  resolution_notes TEXT,
-  estimated_cost TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- Row Level Security (RLS) for Facilities
-ALTER TABLE public.facilities ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.facility_bookings ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.facility_requests ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Public Read Facilities" ON public.facilities;
-DROP POLICY IF EXISTS "Public Insert Facilities" ON public.facilities;
-DROP POLICY IF EXISTS "Public Update Facilities" ON public.facilities;
-DROP POLICY IF EXISTS "Public Delete Facilities" ON public.facilities;
-CREATE POLICY "Public Read Facilities" ON public.facilities FOR SELECT USING (true);
-CREATE POLICY "Public Insert Facilities" ON public.facilities FOR INSERT WITH CHECK (true);
-CREATE POLICY "Public Update Facilities" ON public.facilities FOR UPDATE USING (true);
-CREATE POLICY "Public Delete Facilities" ON public.facilities FOR DELETE USING (true);
-
-DROP POLICY IF EXISTS "Public Read Bookings" ON public.facility_bookings;
-DROP POLICY IF EXISTS "Public Insert Bookings" ON public.facility_bookings;
-DROP POLICY IF EXISTS "Public Update Bookings" ON public.facility_bookings;
-DROP POLICY IF EXISTS "Public Delete Bookings" ON public.facility_bookings;
-CREATE POLICY "Public Read Bookings" ON public.facility_bookings FOR SELECT USING (true);
-CREATE POLICY "Public Insert Bookings" ON public.facility_bookings FOR INSERT WITH CHECK (true);
-CREATE POLICY "Public Update Bookings" ON public.facility_bookings FOR UPDATE USING (true);
-CREATE POLICY "Public Delete Bookings" ON public.facility_bookings FOR DELETE USING (true);
-
-DROP POLICY IF EXISTS "Public Read Requests" ON public.facility_requests;
-DROP POLICY IF EXISTS "Public Insert Requests" ON public.facility_requests;
-DROP POLICY IF EXISTS "Public Update Requests" ON public.facility_requests;
-DROP POLICY IF EXISTS "Public Delete Requests" ON public.facility_requests;
-CREATE POLICY "Public Read Requests" ON public.facility_requests FOR SELECT USING (true);
-CREATE POLICY "Public Insert Requests" ON public.facility_requests FOR INSERT WITH CHECK (true);
-CREATE POLICY "Public Update Requests" ON public.facility_requests FOR UPDATE USING (true);
-CREATE POLICY "Public Delete Requests" ON public.facility_requests FOR DELETE USING (true);
 
 -- =========================================================================
 -- 8. SUPABASE REALTIME REPLICATION (For live incident updates & chat)
@@ -280,5 +193,192 @@ BEGIN
     AND tablename = 'tickets'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.tickets;
+  END IF;
+END $$;
+
+
+
+-- =========================================================================
+-- 9. AL BAZZAM FACILITIES & FIELD OPERATIONS TABLES
+-- Shared by Telegram Bot, Field Technicians, and Web Operations Console
+-- =========================================================================
+
+-- 1.  Clusters
+CREATE TABLE IF NOT EXISTS public.clusters (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  code TEXT NOT NULL,
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 2.  Buildings
+CREATE TABLE IF NOT EXISTS public.buildings (
+  id TEXT PRIMARY KEY,
+  cluster_id TEXT REFERENCES public.clusters(id) ON DELETE SET NULL,
+  building_number TEXT NOT NULL,
+  name TEXT NOT NULL,
+  supervisor_id TEXT,
+  supervisor_name TEXT,
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 3.  Flats / Units
+CREATE TABLE IF NOT EXISTS public.flats (
+  id TEXT PRIMARY KEY,
+  building_id TEXT REFERENCES public.buildings(id) ON DELETE CASCADE,
+  flat_number TEXT NOT NULL,
+  client_name TEXT,
+  client_phone TEXT,
+  client_email TEXT,
+  contract_type TEXT DEFAULT 'AMC',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 4.  Common Areas
+CREATE TABLE IF NOT EXISTS public.common_areas (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 5.  Complaint Categories
+CREATE TABLE IF NOT EXISTS public.complaint_categories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  icon TEXT,
+  description TEXT,
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 6.  Complaint Problems
+CREATE TABLE IF NOT EXISTS public.complaint_problems (
+  id TEXT PRIMARY KEY,
+  category_id TEXT REFERENCES public.complaint_categories(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  icon TEXT,
+  default_priority TEXT DEFAULT 'Normal',
+  estimated_cost NUMERIC DEFAULT 0,
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 7.  User Roles (Telegram & Console Personnel)
+CREATE TABLE IF NOT EXISTS public.user_roles (
+  user_id BIGINT PRIMARY KEY,
+  name TEXT NOT NULL,
+  username TEXT,
+  role TEXT NOT NULL DEFAULT 'COWORKER',
+  assigned_by TEXT,
+  assigned_at TIMESTAMPTZ DEFAULT NOW(),
+  is_permanent_admin BOOLEAN DEFAULT false
+);
+
+-- 8.  Jobs & Work Orders (Core shared state between Console & Telegram Bot)
+CREATE TABLE IF NOT EXISTS public.jobs (
+  id TEXT PRIMARY KEY,
+  job_no TEXT NOT NULL,
+  csr_complaint_no TEXT,
+  cluster_id TEXT,
+  cluster_name TEXT,
+  building_id TEXT,
+  building TEXT,
+  flat_number TEXT,
+  location_type TEXT DEFAULT 'Flat',
+  client_name TEXT,
+  client_phone TEXT,
+  client_email TEXT,
+  complaint_type TEXT DEFAULT 'Contractual',
+  complaint_source TEXT DEFAULT 'Client Portal',
+  category_id TEXT,
+  category_name TEXT,
+  problem_id TEXT,
+  problem_name TEXT,
+  services_detail TEXT,
+  contractor_notes TEXT,
+  priority TEXT DEFAULT 'Normal',
+  priority_days INTEGER DEFAULT 7,
+  status TEXT DEFAULT 'NEW',
+  supervisor_id TEXT,
+  supervisor_name TEXT,
+  supervisor_phone TEXT,
+  coordinator_id TEXT,
+  coordinator_name TEXT,
+  assigned_coworkers JSONB DEFAULT '[]'::jsonb,
+  scheduled_visit_date TEXT,
+  scheduled_visit_time TEXT,
+  special_instructions TEXT,
+  before_photos JSONB DEFAULT '[]'::jsonb,
+  after_photos JSONB DEFAULT '[]'::jsonb,
+  notes JSONB DEFAULT '[]'::jsonb,
+  materials JSONB DEFAULT '[]'::jsonb,
+  signature JSONB,
+  quotation JSONB,
+  approval_history JSONB DEFAULT '[]'::jsonb,
+  status_history JSONB DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Enable RLS
+ALTER TABLE public.clusters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.buildings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.flats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.common_areas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.complaint_categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.complaint_problems ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.jobs ENABLE ROW LEVEL SECURITY;
+
+-- Idempotent Permissive Policies
+DROP POLICY IF EXISTS "Public Clusters Access" ON public.clusters;
+CREATE POLICY "Public Clusters Access" ON public.clusters FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Buildings Access" ON public.buildings;
+CREATE POLICY "Public Buildings Access" ON public.buildings FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Flats Access" ON public.flats;
+CREATE POLICY "Public Flats Access" ON public.flats FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Common Areas Access" ON public.common_areas;
+CREATE POLICY "Public Common Areas Access" ON public.common_areas FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Categories Access" ON public.complaint_categories;
+CREATE POLICY "Public Categories Access" ON public.complaint_categories FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Problems Access" ON public.complaint_problems;
+CREATE POLICY "Public Problems Access" ON public.complaint_problems FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Roles Access" ON public.user_roles;
+CREATE POLICY "Public Roles Access" ON public.user_roles FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public Jobs Access" ON public.jobs;
+CREATE POLICY "Public Jobs Access" ON public.jobs FOR ALL USING (true) WITH CHECK (true);
+
+-- Enable Realtime Replication for instant two-way synchronization with Telegram Bot
+ALTER TABLE public.jobs REPLICA IDENTITY FULL;
+ALTER TABLE public.user_roles REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables 
+    WHERE pubname = 'supabase_realtime' 
+    AND schemaname = 'public' 
+    AND tablename = 'jobs'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.jobs;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables 
+    WHERE pubname = 'supabase_realtime' 
+    AND schemaname = 'public' 
+    AND tablename = 'user_roles'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.user_roles;
   END IF;
 END $$;

@@ -28,6 +28,8 @@ import { isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClien
 
 export default function TeamManagement({
   teamMembers = [],
+  currentUser,
+  isAdmin = true,
   onAddMember,
   onUpdateMember,
   onDeleteMember
@@ -37,7 +39,7 @@ export default function TeamManagement({
 
   const [search, setSearch] = useState('');
   const [selectedDept, setSelectedDept] = useState('All Departments');
-  const [selectedStatus, setSelectedStatus] = useState('All Status');
+  const [selectedStatus, setSelectedStatus] = useState('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
   const [memberToDelete, setMemberToDelete] = useState(null);
@@ -133,14 +135,16 @@ export default function TeamManagement({
   });
 
   const filtered = teamMembers.filter((m) => {
-    const term = search.toLowerCase();
+    const term = search.toLowerCase().trim();
     const matchesSearch =
-      m.name.toLowerCase().includes(term) ||
-      m.email.toLowerCase().includes(term) ||
+      !term ||
+      m.name?.toLowerCase().includes(term) ||
+      m.email?.toLowerCase().includes(term) ||
       (m.role && m.role.toLowerCase().includes(term)) ||
       (m.department && m.department.toLowerCase().includes(term));
     const matchesDept = selectedDept === 'All Departments' || m.department === selectedDept;
-    const matchesStatus = selectedStatus === 'All Status' || (m.status || 'Active') === selectedStatus;
+    const currentStatus = m.status || 'Active';
+    const matchesStatus = selectedStatus.trim() === 'All' || currentStatus === selectedStatus.trim();
     return matchesSearch && matchesDept && matchesStatus;
   });
 
@@ -434,13 +438,15 @@ export default function TeamManagement({
           </div>
         </div>
 
-        <button
-          onClick={handleOpenAdd}
-          className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-sm font-semibold transition-colors shadow-xs shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Staff Member</span>
-        </button>
+        {isAdmin && (
+          <button
+            onClick={handleOpenAdd}
+            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-sm font-semibold transition-colors shadow-xs shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Staff Member</span>
+          </button>
+        )}
       </div>
 
       {/* Filter and Search Bar: Integrated Department & Status Filter */}
@@ -485,8 +491,8 @@ export default function TeamManagement({
               onChange={(e) => setSelectedStatus(e.target.value)}
               className="bg-transparent text-xs font-mono font-bold text-neutral-700 dark:text-neutral-200 focus:outline-none cursor-pointer"
             >
-              <option value="All Status" className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
-                All Status
+              <option value="All" className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
+                All
               </option>
               <option value="Active" className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
                 Active
@@ -579,24 +585,26 @@ export default function TeamManagement({
               <div className="flex items-center justify-between pt-1 text-xs text-neutral-500 font-mono">
                 <span className="text-[11px] text-neutral-400">Status: {isActive ? 'Active' : 'Inactive'}</span>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => handleOpenEdit(member)}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 transition-colors font-medium text-xs"
-                    title="Edit staff member"
-                  >
-                    <Edit className="w-3.5 h-3.5" />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    onClick={() => handleDelete(member)}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 transition-colors font-medium text-xs"
-                    title="Remove staff member"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete</span>
-                  </button>
-                </div>
+                {isAdmin && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleOpenEdit(member)}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 transition-colors font-medium text-xs"
+                      title="Edit staff member"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      onClick={() => handleDelete(member)}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 transition-colors font-medium text-xs"
+                      title="Remove staff member"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           );

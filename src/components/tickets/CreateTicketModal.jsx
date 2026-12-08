@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
 
-export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, currentUser, teamMembers = [] }) {
+export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, currentUser, teamMembers = [], initialData = null }) {
   const { isAlerting, handleBackdropClick } = useWindowsModalAlert();
   const fileInputRef = useRef(null);
 
@@ -56,39 +56,49 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
     ));
   const isReadOnlyEmployee = currentUser?.role === 'employee' && !isITDept;
 
-  // Filter ONLY IT Department staff members for assignment
+  // Filter STRICTLY IT Department staff members only for incident assignment
   const itStaffMembers = teamMembers.filter((m) => {
     const dept = (m.department || '').toLowerCase().trim();
     const role = (m.role || '').toLowerCase().trim();
+    // Exclude non-IT departments (Finance, HR, Facilities)
+    if (
+      dept === 'finance & accounts' ||
+      dept.includes('finance') ||
+      dept === 'hr' ||
+      dept.includes('facilities') ||
+      dept.includes('facility')
+    ) {
+      return false;
+    }
     return (
       dept === 'it' ||
       dept === 'it department' ||
-      dept.includes('it') ||
-      role.includes('it') ||
-      role.includes('support') ||
-      role.includes('software') ||
-      role.includes('engineer') ||
-      role.includes('admin') ||
-      role.includes('developer')
+      dept.startsWith('it') ||
+      dept.includes('it department') ||
+      role.includes('it support') ||
+      role.includes('software engineer') ||
+      role.includes('it admin') ||
+      role === 'it_support'
     );
   });
 
   useEffect(() => {
     if (isOpen) {
       setFormData({
-        subject: '',
+        subject: initialData?.subject || '',
         requesterName: currentUser?.name || '',
         requesterEmail: currentUser?.email || '',
         department: currentUser?.department || 'IT',
-        category: 'Software',
-        priority: 'Medium',
-        description: '',
+        category: initialData?.category || 'Software',
+        priority: initialData?.priority || 'Medium',
+        assigneeName: '',
+        description: initialData?.description || '',
         attachments: []
       });
       setUrlInput('');
       setShowUrlInput(false);
     }
-  }, [isOpen, currentUser]);
+  }, [isOpen, currentUser, initialData]);
 
   if (!isOpen) return null;
 
@@ -285,7 +295,6 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
                 <option value="IT">IT</option>
                 <option value="Finance & Accounts">Finance & Accounts</option>
                 <option value="HR">HR</option>
-                <option value="Facility Management">Facility Management</option>
               </select>
             </div>
           </div>

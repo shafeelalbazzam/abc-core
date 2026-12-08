@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, Trash2, LogOut, X, ShieldAlert } from 'lucide-react';
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
+import { playAlertSound } from '../../utils/alertSound';
 
 export default function ConfirmDialog({
   isOpen,
@@ -14,6 +15,12 @@ export default function ConfirmDialog({
   onCancel,
 }) {
   const { isAlerting, handleBackdropClick } = useWindowsModalAlert();
+
+  useEffect(() => {
+    if (isOpen) {
+      playAlertSound(variant === 'danger' || icon === 'trash' ? 'delete' : 'warning');
+    }
+  }, [isOpen, variant, icon]);
 
   if (!isOpen) return null;
 
@@ -49,6 +56,12 @@ export default function ConfirmDialog({
     return 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs';
   };
 
+  const getToastAccent = () => {
+    if (icon === 'logout' || variant === 'warning') return 'border-l-4 border-l-amber-500';
+    if (variant === 'danger' || icon === 'trash') return 'border-l-4 border-l-rose-500';
+    return 'border-l-4 border-l-emerald-500';
+  };
+
   return (
     <div
       onClick={handleBackdropClick}
@@ -56,35 +69,35 @@ export default function ConfirmDialog({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl shadow-2xl overflow-hidden transition-transform duration-100 ${
+        className={`w-full max-w-md bg-neutral-900/95 text-white border border-neutral-700/80 ${getToastAccent()} rounded-xl shadow-2xl backdrop-blur-md overflow-hidden transition-transform duration-100 animate-alert-blink ${
           isAlerting ? 'animate-windows-shake ring-4 ring-rose-500/40' : ''
         }`}
       >
-        {/* Dialog Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 bg-neutral-100 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800">
+        {/* Toast-Style Confirmation Header */}
+        <div className="flex items-center justify-between px-4 py-3 bg-neutral-950/70 border-b border-neutral-800">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-neutral-500 dark:text-neutral-400" />
-            <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-neutral-800 dark:text-neutral-200">
+            <ShieldAlert className="w-4 h-4 text-amber-400" />
+            <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-neutral-200">
               System Confirmation
             </h3>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            className="p-1 rounded text-neutral-500 hover:text-neutral-800 dark:hover:text-white hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors"
+            className="p-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Dialog Body */}
-        <div className="p-6 flex items-start gap-4">
+        {/* Toast-Style Body */}
+        <div className="p-5 flex items-start gap-3.5">
           {renderIcon()}
           <div className="flex-1 min-w-0">
-            <h4 className="text-sm font-bold text-neutral-900 dark:text-white mb-1.5">
+            <h4 className="text-sm font-bold text-white mb-1">
               {title}
             </h4>
-            <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+            <p className="text-xs text-neutral-300 leading-relaxed">
               {message}
             </p>
           </div>

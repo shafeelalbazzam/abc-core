@@ -17,7 +17,17 @@
     letter-spacing: -0.01em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+    touch-action: manipulation;
     transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  input,
+  textarea,
+  select {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   html.dark body {
@@ -67,15 +77,54 @@
   -webkit-app-region: no-drag;
 }
 
+/* Mobile iOS / Android safe-area helpers */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes alertBlinkGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.0), 0 18px 40px -10px rgba(0, 0, 0, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.38), 0 18px 40px -10px rgba(59, 130, 246, 0.25);
+  }
+}
+
+.animate-alert-blink {
+  animation: alertBlinkGlow 1.1s ease-in-out infinite;
+}
+
 /* Windows dialog modal alert shake animation */
 @keyframes windowsModalShake {
-  0%, 100% {
+
+  0%,
+  100% {
     transform: translateX(0);
   }
-  15%, 45%, 75% {
+
+  15%,
+  45%,
+  75% {
     transform: translateX(-8px);
   }
-  30%, 60%, 90% {
+
+  30%,
+  60%,
+  90% {
     transform: translateX(8px);
   }
 }
@@ -84,19 +133,151 @@
   animation: windowsModalShake 0.4s ease-in-out;
 }
 
+/* Wellness runner character animation - slow & gentle pace at bottom of screen */
+@keyframes runAcross {
+  0% {
+    transform: translateX(-500px);
+    opacity: 0;
+  }
+
+  5% {
+    opacity: 1;
+  }
+
+  95% {
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateX(calc(100vw + 500px));
+    opacity: 0;
+  }
+}
+
+.animate-run-across {
+  animation: runAcross 11s linear forwards;
+}
+
+@keyframes peekIn {
+  0% {
+    transform: translateY(100px);
+    opacity: 0;
+  }
+
+  50% {
+    transform: translateY(-10px);
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-peek-in {
+  animation: peekIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+}
+
+@keyframes scaleInModal {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-scale-in {
+  animation: scaleInModal 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 /* Windows dialog modal alert shake animation */
 @keyframes windowsModalShake {
-  0%, 100% {
+
+  0%,
+  100% {
     transform: translateX(0);
   }
-  15%, 45%, 75% {
+
+  15%,
+  45%,
+  75% {
     transform: translateX(-8px);
   }
-  30%, 60%, 90% {
+
+  30%,
+  60%,
+  90% {
     transform: translateX(8px);
   }
 }
 
 .animate-windows-shake {
   animation: windowsModalShake 0.4s ease-in-out;
+}
+
+/* Wellness runner character animation - slow & gentle pace at bottom of screen */
+@keyframes runAcross {
+  0% {
+    transform: translateX(-500px);
+    opacity: 0;
+  }
+
+  5% {
+    opacity: 1;
+  }
+
+  95% {
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateX(calc(100vw + 500px));
+    opacity: 0;
+  }
+}
+
+.animate-run-across {
+  animation: runAcross 11s linear forwards;
+}
+
+@keyframes peekIn {
+  0% {
+    transform: translateY(100px);
+    opacity: 0;
+  }
+
+  50% {
+    transform: translateY(-10px);
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-peek-in {
+  animation: peekIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+}
+
+@keyframes scaleInModal {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-scale-in {
+  animation: scaleInModal 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
