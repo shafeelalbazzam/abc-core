@@ -1,4 +1,6 @@
 import React from 'react';
+import { canAccessAppTab, getAllowedAppTabs, getAppAccessRole } from '../../utils/appAccess';
+import { getProfileAvatar, handleProfileAvatarError } from '../../utils/defaultAvatar';
 import {
   LayoutDashboard,
   Ticket,
@@ -40,30 +42,11 @@ export default function Sidebar({
   currentUser,
   onLogout
 }) {
-  const role = currentUser?.role || 'employee';
-
-  const userDept = (currentUser?.department || '').toLowerCase().trim();
-  const userRole = (currentUser?.role || '').toLowerCase().trim();
-  const userEmail = (currentUser?.email || '').toLowerCase().trim();
-
-  const isAdmin =
-    role === 'admin' ||
-    userRole === 'admin' ||
-    userRole.includes('admin') ||
-    userEmail.startsWith('admin@');
-
-  const isITDepartment =
-    userDept === 'it' ||
-    userDept === 'it department' ||
-    userDept.includes('it department') ||
-    userDept.startsWith('it') ||
-    userRole.includes('site engineer') ||
-    userRole.includes('it') ||
-    userRole.includes('admin') ||
-    userRole === 'it_support';
+  const role = getAppAccessRole(currentUser);
+  const allowedTabs = getAllowedAppTabs(currentUser);
 
   const getNavSections = () => {
-    if (role === 'employee' && !isITDepartment) {
+    if (role === 'EMPLOYEE') {
       return [
         {
           heading: 'EMPLOYEE SERVICES',
@@ -81,17 +64,12 @@ export default function Sidebar({
               badge: ticketCount,
               badgeClass: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30',
             },
-            {
-              id: 'facilities',
-              label: 'Facilities Operations',
-              icon: Building2,
-            },
           ]
         }
       ];
     }
 
-    if (role === 'cms_editor' && !isITDepartment) {
+    if (role === 'CMS_EDITOR') {
       return [
         {
           heading: 'DIGITAL CONTENT',
@@ -156,26 +134,26 @@ export default function Sidebar({
       }
     ];
 
-    // Only Admin can see and manage Staff Directory and System Settings
-    if (isAdmin) {
+    const administrationItems = [];
+    if (canAccessAppTab(currentUser, 'team')) {
+      administrationItems.push({ id: 'team', label: 'Staff Directory', icon: Users });
+    }
+    if (canAccessAppTab(currentUser, 'settings')) {
+      administrationItems.push({ id: 'settings', label: 'System Settings', icon: Settings });
+    }
+    if (administrationItems.length > 0) {
       navSections.push({
         heading: 'ADMINISTRATION & SYSTEM',
-        items: [
-          {
-            id: 'team',
-            label: 'Staff Directory',
-            icon: Users,
-          },
-          {
-            id: 'settings',
-            label: 'System Settings',
-            icon: Settings,
-          },
-        ]
+        items: administrationItems,
       });
     }
 
-    return navSections;
+    return navSections
+      .map((section) => ({
+        ...section,
+        items: section.items.filter((item) => allowedTabs.includes(item.id)),
+      }))
+      .filter((section) => section.items.length > 0);
   };
 
   const sections = getNavSections();
@@ -382,9 +360,10 @@ export default function Sidebar({
         <div className={`flex items-center justify-between p-2 rounded-md bg-white dark:bg-neutral-900/90 border border-neutral-200 dark:border-neutral-800 shadow-2xs ${isCollapsed ? 'justify-center' : ''}`}>
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src={currentUser?.avatar}
+              src={getProfileAvatar(currentUser?.avatar)}
               alt=""
               className="w-7 h-7 rounded-full object-cover ring-1 ring-neutral-300 dark:ring-neutral-700 shrink-0"
+              onError={handleProfileAvatarError}
             />
             {!isCollapsed && (
               <div className="min-w-0 leading-tight">

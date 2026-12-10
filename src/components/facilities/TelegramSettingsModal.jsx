@@ -13,7 +13,7 @@ import {
 import { isSupabaseConfigured, getSupabaseConfig } from '../../lib/supabaseClient';
 import {
   getTelegramConfig,
-  saveTelegramConfig,
+  saveTelegramConfigToSupabase,
   testTelegramConnection,
 } from '../../services/facilitiesService';
 
@@ -25,9 +25,15 @@ export default function TelegramSettingsModal({ onClose, onShowToast }) {
   const supabaseInfo = getSupabaseConfig();
   const isSupaActive = isSupabaseConfigured();
 
-  const handleSave = () => {
-    saveTelegramConfig(config);
-    onShowToast?.('Telegram gateway settings saved', 'success');
+  const handleSave = async () => {
+    const res = await saveTelegramConfigToSupabase(config);
+    if (res?.success) {
+      onShowToast?.('Telegram gateway settings saved to Supabase & local storage', 'success');
+    } else if (res?.localOnly) {
+      onShowToast?.('Telegram gateway settings saved locally', 'success');
+    } else {
+      onShowToast?.(`Saved locally. Supabase sync note: ${res?.error || 'Check app_settings table'}`, 'warning');
+    }
     onClose();
   };
 
@@ -72,7 +78,7 @@ export default function TelegramSettingsModal({ onClose, onShowToast }) {
         </div>
 
         {/* Body */}
-        <div className="p-6 space-y-5 overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
 
           {/* Supabase Status Card */}
           <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 space-y-2">

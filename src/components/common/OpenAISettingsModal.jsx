@@ -17,14 +17,15 @@ import {
   getOpenAIConfig,
   saveOpenAIConfig,
   testOpenAIConnection,
-  testGeminiConnection
+  testGeminiConnection,
+  DEFAULT_GEMINI_MODEL,
 } from '../../services/aiService';
 
 export default function OpenAISettingsModal({ isOpen, onClose, onShowToast }) {
   const [provider, setProvider] = useState('gemini');
   const [apiKey, setApiKey] = useState('');
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiModel, setGeminiModel] = useState('gemini-2.0-flash');
+  const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [model, setModel] = useState('gpt-4o-mini');
   const [temperature, setTemperature] = useState(0.3);
   const [organization, setOrganization] = useState('');
@@ -38,7 +39,7 @@ export default function OpenAISettingsModal({ isOpen, onClose, onShowToast }) {
       setProvider(cfg.provider || 'gemini');
       setApiKey(cfg.apiKey || '');
       setGeminiApiKey(cfg.geminiApiKey || '');
-      setGeminiModel(cfg.geminiModel || 'gemini-2.0-flash');
+      setGeminiModel(cfg.geminiModel || DEFAULT_GEMINI_MODEL);
       setModel(cfg.model || 'gpt-4o-mini');
       setTemperature(cfg.temperature ?? 0.3);
       setOrganization(cfg.organization || '');
@@ -218,9 +219,9 @@ export default function OpenAISettingsModal({ isOpen, onClose, onShowToast }) {
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   {[
-                    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', desc: 'Fast & accurate' },
-                    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', desc: 'Latest reasoning' },
-                    { id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash', desc: 'Stable legacy' }
+                    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', desc: 'Recommended stable model' },
+                    { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', desc: 'Stable multimodal model' },
+                    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', desc: 'Fast and cost-efficient' }
                   ].map((m) => {
                     const isSelected = geminiModel === m.id;
                     return (
@@ -275,9 +276,14 @@ export default function OpenAISettingsModal({ isOpen, onClose, onShowToast }) {
                   placeholder="sk-proj-..."
                   className="w-full text-xs font-mono py-2.5 px-3 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white outline-none focus:ring-2 focus:ring-purple-500"
                 />
+                <p className="text-[10px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  ChatGPT Go does not include API access or an API key. API calls need a key from{' '}
+                  <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer" className="text-purple-600 dark:text-purple-400 hover:underline">OpenAI API keys</a>
+                  {' '}and separate API billing.
+                </p>
                 <p className="text-[10px] text-neutral-500 flex items-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>Key is stored securely in your browser's local storage and never sent anywhere except directly to OpenAI API.</span>
+                  <span>Key is stored in this browser's local storage and requests are sent directly to OpenAI. Use this only on a trusted device.</span>
                 </p>
               </div>
 

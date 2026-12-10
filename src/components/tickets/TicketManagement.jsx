@@ -348,7 +348,7 @@ export default function TicketManagement({
   };
 
   return (
-    <div className="flex-1 flex h-full overflow-hidden bg-slate-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-200 transition-colors">
+    <div className="min-h-0 min-w-0 flex-1 flex h-full overflow-hidden bg-slate-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-200 transition-colors">
       {/* LEFT PANE: High-Density Ticket List (Master) */}
       <div className={`${showMobileDetail ? 'hidden md:flex' : 'flex'} w-full md:w-96 lg:w-[440px] flex-col border-r border-neutral-200 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-950`}>
         {/* Filter & Search Bar */}
@@ -832,7 +832,7 @@ export default function TicketManagement({
               </div>
 
               {/* Message History */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-6 space-y-4">
                 {/* Initial Description */}
                 <div className="p-4 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 space-y-2 shadow-2xs">
                   <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400 font-mono">
@@ -846,14 +846,14 @@ export default function TicketManagement({
 
                 {/* Evidence & Attachments Section */}
                 <div className="p-4 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 space-y-3 shadow-2xs">
-                  <div className="flex items-center justify-between text-xs font-mono">
+                  <div className="flex flex-col gap-2 text-xs font-mono sm:flex-row sm:items-center sm:justify-between">
                     <span className="font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5 uppercase">
                       <Paperclip className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span>Evidence & Diagnostic Attachments ({activeTicket.attachments?.length || 0})</span>
                     </span>
 
                     {/* Quick upload file/photo button */}
-                    <label className="cursor-pointer text-[11px] font-mono text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-bold">
+                    <label className="self-end sm:self-auto cursor-pointer text-[11px] font-mono text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-bold shrink-0">
                       <UploadCloud className="w-3.5 h-3.5" />
                       <span>Attach Photo / File</span>
                       <input

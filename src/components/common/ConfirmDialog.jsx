@@ -62,6 +62,12 @@ export default function ConfirmDialog({
     return 'border-l-4 border-l-emerald-500';
   };
 
+  const getAlertRing = () => {
+    if (icon === 'logout' || variant === 'warning') return 'ring-amber-500/40';
+    if (variant === 'danger' || icon === 'trash') return 'ring-rose-500/40';
+    return 'ring-emerald-500/40';
+  };
+
   return (
     <div
       onClick={handleBackdropClick}
@@ -70,7 +76,7 @@ export default function ConfirmDialog({
       <div
         onClick={(e) => e.stopPropagation()}
         className={`w-full max-w-md bg-neutral-900/95 text-white border border-neutral-700/80 ${getToastAccent()} rounded-xl shadow-2xl backdrop-blur-md overflow-hidden transition-transform duration-100 animate-alert-blink ${
-          isAlerting ? 'animate-windows-shake ring-4 ring-rose-500/40' : ''
+          isAlerting ? `animate-windows-shake ring-4 ${getAlertRing()}` : ''
         }`}
       >
         {/* Toast-Style Confirmation Header */}
@@ -104,11 +110,11 @@ export default function ConfirmDialog({
         </div>
 
         {/* Dialog Actions */}
-        <div className="flex items-center justify-end gap-2.5 px-6 py-3.5 bg-neutral-50 dark:bg-neutral-950/80 border-t border-neutral-200 dark:border-neutral-800">
+        <div className="flex items-center justify-end gap-2.5 px-6 py-3.5 bg-neutral-950/70 border-t border-neutral-800">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded text-xs font-mono font-semibold bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-300 dark:hover:bg-neutral-700 transition-colors"
+            className="px-4 py-2 rounded text-xs font-mono font-semibold bg-neutral-800 text-neutral-200 hover:bg-neutral-700 transition-colors"
           >
             {cancelText}
           </button>

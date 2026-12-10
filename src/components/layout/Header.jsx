@@ -16,6 +16,7 @@ import {
   ArrowLeft
 } from 'lucide-react';
 import { playAlertSound } from '../../utils/alertSound';
+import { getProfileAvatar, handleProfileAvatarError } from '../../utils/defaultAvatar';
 
 export default function Header({
   activeTab,
@@ -237,7 +238,7 @@ export default function Header({
         };
       case 'dashboard':
         return {
-          title: 'IT Operations Dashboard',
+          title: 'Dashboard',
           subtitle: 'Centralized telemetry across software microservices, SLA metrics & support queue',
         };
       case 'facilities':
@@ -247,17 +248,17 @@ export default function Header({
         };
       case 'tickets':
         return {
-          title: currentUser?.role === 'employee' && !isITDept(currentUser) ? 'My IT & Software Requests' : 'Incident Triage & Diagnostics',
+          title: currentUser?.role === 'employee' && !isITDept(currentUser) ? 'My Requests' : 'Incident Triage & Diagnostics',
           subtitle: currentUser?.role === 'employee' && !isITDept(currentUser) ? 'Track live resolution milestones for your requests' : 'Manage software incidents, engineer assignments, and resolution runbooks',
         };
       case 'cms':
         return {
-          title: 'Corporate Website CMS Studio',
+          title: 'Website CMS Studio',
           subtitle: 'Manage corporate IT services & solutions, career openings, and trusted partners',
         };
       case 'team':
         return {
-          title: 'IT Engineering & Staff Directory',
+          title: 'Staff Directory',
           subtitle: 'Software engineers, DevOps architects, IT support specialists, and security analysts',
         };
       case 'settings':
@@ -328,9 +329,8 @@ export default function Header({
                 playAlertSound(hasUrgentUnread ? 'warning' : 'info');
               }
             }}
-            className={`p-2 rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors relative ${
-              unreadCount > 0 ? 'ring-2 ring-blue-500/40 animate-pulse' : ''
-            }`}
+            className={`p-2 rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors relative ${unreadCount > 0 ? 'ring-2 ring-blue-500/40 animate-pulse' : ''
+              }`}
             title="System Alerts & Incident Feed"
           >
             <Bell className="w-4 h-4" />
@@ -347,11 +347,10 @@ export default function Header({
           </button>
 
           {showNotifications && (
-            <div className={`absolute right-0 mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border ${
-              unreadCount > 0
-                ? 'border-blue-500 dark:border-blue-400 animate-alert-blink'
-                : 'border-neutral-200 dark:border-neutral-800'
-            } p-3.5 z-50 text-xs font-sans space-y-3`}>
+            <div className={`absolute right-0 mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border ${unreadCount > 0
+              ? 'border-blue-500 dark:border-blue-400 animate-alert-blink'
+              : 'border-neutral-200 dark:border-neutral-800'
+              } p-3.5 z-50 text-xs font-sans space-y-3`}>
               {/* Header */}
               <div className="flex items-center justify-between pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
                 <div className="flex items-center gap-2">
@@ -500,9 +499,10 @@ export default function Header({
               className="flex items-center gap-2.5 p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
             >
               <img
-                src={currentUser.avatar}
+                src={getProfileAvatar(currentUser.avatar)}
                 alt=""
                 className="w-7 h-7 rounded-full object-cover ring-1 ring-neutral-300 dark:ring-neutral-700"
+                onError={handleProfileAvatarError}
               />
               <div className="hidden md:block text-left text-xs leading-none">
                 <span className="font-bold text-neutral-900 dark:text-white block truncate max-w-[130px]">

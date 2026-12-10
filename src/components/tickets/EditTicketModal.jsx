@@ -12,6 +12,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
+import { getProfileAvatar } from '../../utils/defaultAvatar';
 
 export default function EditTicketModal({
   isOpen,
@@ -102,9 +103,9 @@ export default function EditTicketModal({
         ? {
           name: formData.assigneeName,
           email: matchedAssignee?.email || '',
-          avatar: matchedAssignee?.avatar || 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces'
+          avatar: getProfileAvatar(matchedAssignee?.avatar)
         }
-        : { name: 'IT Support Team', email: 'support@albazzam.com', avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces' },
+        : { name: 'IT Support Team', email: 'support@albazzam.com', avatar: getProfileAvatar('') },
       requester: {
         ...(typeof ticket.requester === 'object' ? ticket.requester : {}),
         name: formData.requesterName.trim() || ticket.requester?.name || 'Staff Member',

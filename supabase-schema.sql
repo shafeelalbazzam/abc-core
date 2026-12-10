@@ -224,16 +224,42 @@ CREATE TABLE IF NOT EXISTS public.buildings (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Upgrade older installations where CREATE TABLE IF NOT EXISTS did not add the current directory fields.
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS cluster_id TEXT;
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS building_number TEXT;
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS name TEXT;
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS supervisor_id TEXT;
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS supervisor_name TEXT;
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
+ALTER TABLE public.buildings ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+
 -- 3.  Flats / Units
 CREATE TABLE IF NOT EXISTS public.flats (
   id TEXT PRIMARY KEY,
   building_id TEXT REFERENCES public.buildings(id) ON DELETE CASCADE,
+  client_id TEXT,
   flat_number TEXT NOT NULL,
   client_name TEXT,
   client_phone TEXT,
   client_email TEXT,
   contract_type TEXT DEFAULT 'AMC',
   created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE public.flats ADD COLUMN IF NOT EXISTS client_id TEXT;
+
+-- Client & portfolio directory used by the Web Operations Console
+CREATE TABLE IF NOT EXISTS public.clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  company TEXT,
+  phone TEXT,
+  email TEXT,
+  contract_type TEXT DEFAULT 'AMC',
+  managed_by TEXT,
+  notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- 4.  Common Areas
@@ -248,8 +274,6 @@ CREATE TABLE IF NOT EXISTS public.common_areas (
 CREATE TABLE IF NOT EXISTS public.complaint_categories (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  icon TEXT,
-  description TEXT,
   is_active BOOLEAN DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -259,9 +283,6 @@ CREATE TABLE IF NOT EXISTS public.complaint_problems (
   id TEXT PRIMARY KEY,
   category_id TEXT REFERENCES public.complaint_categories(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  icon TEXT,
-  default_priority TEXT DEFAULT 'Normal',
-  estimated_cost NUMERIC DEFAULT 0,
   is_active BOOLEAN DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -285,8 +306,11 @@ CREATE TABLE IF NOT EXISTS public.jobs (
   cluster_id TEXT,
   cluster_name TEXT,
   building_id TEXT,
+  building_number TEXT,
+  flat_id TEXT,
   building TEXT,
   flat_number TEXT,
+  floor TEXT,
   location_type TEXT DEFAULT 'Flat',
   client_name TEXT,
   client_phone TEXT,
@@ -315,6 +339,7 @@ CREATE TABLE IF NOT EXISTS public.jobs (
   after_photos JSONB DEFAULT '[]'::jsonb,
   notes JSONB DEFAULT '[]'::jsonb,
   materials JSONB DEFAULT '[]'::jsonb,
+  cancellation_report JSONB,
   signature JSONB,
   quotation JSONB,
   approval_history JSONB DEFAULT '[]'::jsonb,
@@ -323,10 +348,17 @@ CREATE TABLE IF NOT EXISTS public.jobs (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Keep older installations compatible with the console and Telegram job payloads.
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS building_number TEXT;
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS flat_id TEXT;
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS floor TEXT;
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS cancellation_report JSONB;
+
 -- Enable RLS
 ALTER TABLE public.clusters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.buildings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.flats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.common_areas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.complaint_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.complaint_problems ENABLE ROW LEVEL SECURITY;
@@ -343,6 +375,14 @@ CREATE POLICY "Public Buildings Access" ON public.buildings FOR ALL USING (true)
 DROP POLICY IF EXISTS "Public Flats Access" ON public.flats;
 CREATE POLICY "Public Flats Access" ON public.flats FOR ALL USING (true) WITH CHECK (true);
 
+-- These directory tables are written through the Supabase Data API by the console.
+-- RLS policies above still control row access for both roles.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.clusters, public.buildings, public.flats TO anon, authenticated;
+
+DROP POLICY IF EXISTS "Public Clients Access" ON public.clients;
+CREATE POLICY "Public Clients Access" ON public.clients FOR ALL USING (true) WITH CHECK (true);
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.clients TO anon, authenticated;
+
 DROP POLICY IF EXISTS "Public Common Areas Access" ON public.common_areas;
 CREATE POLICY "Public Common Areas Access" ON public.common_areas FOR ALL USING (true) WITH CHECK (true);
 
@@ -357,6 +397,18 @@ CREATE POLICY "Public Roles Access" ON public.user_roles FOR ALL USING (true) WI
 
 DROP POLICY IF EXISTS "Public Jobs Access" ON public.jobs;
 CREATE POLICY "Public Jobs Access" ON public.jobs FOR ALL USING (true) WITH CHECK (true);
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.jobs TO anon, authenticated;
+
+-- 8. Application Settings (Telegram Bot, AI Integration, Appearance, Backend & Branding)
+CREATE TABLE IF NOT EXISTS public.app_settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public App Settings Access" ON public.app_settings;
+CREATE POLICY "Public App Settings Access" ON public.app_settings FOR ALL USING (true) WITH CHECK (true);
 
 -- Enable Realtime Replication for instant two-way synchronization with Telegram Bot
 ALTER TABLE public.jobs REPLICA IDENTITY FULL;

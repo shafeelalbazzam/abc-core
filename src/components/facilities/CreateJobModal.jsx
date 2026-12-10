@@ -22,17 +22,9 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import {
-  MOCK_CLUSTERS,
-  MOCK_BUILDINGS,
-  MOCK_UNITS,
   COMMON_AREA_SECTIONS,
-  MOCK_COMPLAINT_CATEGORIES,
-  MOCK_SUPERVISORS,
-  MOCK_COWORKERS,
   FACILITY_ROLES,
   hasFacilityPermission,
-  loadSavedComplaintCategories,
-  saveComplaintCategoriesToStorage,
   saveClustersToStorage,
   saveBuildingsToStorage,
   saveUnitsToStorage,
@@ -47,7 +39,7 @@ import {
 /**
  * Reusable Searchable Combobox Select with inline Create Option
  */
-function SearchableCombobox({
+export function SearchableCombobox({
   label,
   value,
   onChange,
@@ -113,6 +105,14 @@ function SearchableCombobox({
 
   return (
     <div className="relative" ref={containerRef}>
+      <input
+        type="hidden"
+        data-draft-include
+        data-draft-field={`combobox-${String(label || placeholder).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+        name={`combobox-${String(label || placeholder).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+        value={value ?? ''}
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
       {label && (
         <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1 text-xs">
           {label} {required && <span className="text-rose-500">*</span>}
@@ -235,6 +235,7 @@ function SearchableCombobox({
 
 export default function CreateJobModal({
   activeRole,
+  currentUser = null,
   onClose,
   onCreateJob,
   onUpdateJob,
@@ -248,8 +249,10 @@ export default function CreateJobModal({
   supervisors: propSupervisors = [],
   coworkers: propCoworkers = [],
   clients: propClients = [],
+  complaintCategories: propComplaintCategories = [],
 }) {
   const isEditMode = Boolean(initialJob);
+  const canAssignCoworkers = hasFacilityPermission(activeRole, 'ASSIGN_COWORKER');
 
   // Dynamic state for options so inline creates immediately reflect
   const [clusters, setClusters] = useState(propClusters);
@@ -281,18 +284,14 @@ export default function CreateJobModal({
     }
   }, [propUnits]);
 
-  const engineerSupervisors = supervisors.filter((s) =>
-    (s.role || '').toUpperCase().includes('ENGINEER')
-  );
+  const engineerSupervisors = supervisors.filter((s) => {
+    const r = (s.role || '').toUpperCase();
+    const t = (s.title || '').toUpperCase();
+    return r.includes('ENGINEER') || r.includes('SUPERVISOR') || t.includes('ENGINEER') || t.includes('SUPERVISOR');
+  });
 
   useEffect(() => {
     setSupervisors(propSupervisors);
-    const propEngineers = propSupervisors.filter((s) =>
-      (s.role || '').toUpperCase().includes('ENGINEER')
-    );
-    if (!engineerId && propEngineers.length > 0) {
-      setEngineerId(propEngineers[0].id);
-    }
   }, [propSupervisors]);
 
   useEffect(() => {
@@ -300,7 +299,11 @@ export default function CreateJobModal({
   }, [propCoworkers]);
 
   // Complaint Categories (persisted dynamically)
-  const [categories, setCategories] = useState(() => loadSavedComplaintCategories());
+  const [categories, setCategories] = useState(propComplaintCategories);
+
+  useEffect(() => {
+    setCategories(Array.isArray(propComplaintCategories) ? propComplaintCategories : []);
+  }, [propComplaintCategories]);
 
   // Form Fields
   const [clusterId, setClusterId] = useState(() => {
@@ -315,19 +318,20 @@ export default function CreateJobModal({
 
   const [locationType, setLocationType] = useState(() => initialJob?.locationType || 'Flat');
   const [flatNumber, setFlatNumber] = useState(() => initialJob?.flatNumber || (propUnits[0]?.unitNumber || propUnits[0]?.flatNumber || ''));
+  const [floorNumber, setFloorNumber] = useState(() => initialJob?.floor || '');
   const [commonAreaSection, setCommonAreaSection] = useState(() => {
     if (initialJob?.commonAreaSection) return initialJob.commonAreaSection;
     if (initialJob?.locationType === 'Common Area') return initialJob.flatNumber;
     return propCommonAreas[0] || 'Main Entrance & Lobby';
   });
 
-  const [categoryId, setCategoryId] = useState(() => initialJob?.categoryId || 'plumbing');
+  const [categoryId, setCategoryId] = useState(() => initialJob?.categoryId || '');
   const [customCategoryName, setCustomCategoryName] = useState(() => {
     if (initialJob?.categoryId === 'other') return initialJob.categoryName || '';
     return '';
   });
 
-  const [problemId, setProblemId] = useState(() => initialJob?.problemId || 'leakage');
+  const [problemId, setProblemId] = useState(() => initialJob?.problemId || '');
   const [customProblemName, setCustomProblemName] = useState(() => {
     if (initialJob?.problemId === 'other_custom') return initialJob.problemName || '';
     return '';
@@ -340,23 +344,21 @@ export default function CreateJobModal({
   const [contractType, setContractType] = useState(() => initialJob?.complaintType || 'AMC');
   const [complaintSource, setComplaintSource] = useState(() => initialJob?.complaintSource || 'Client Portal');
 
+  const [selectedClientId, setSelectedClientId] = useState('');
   const [clientName, setClientName] = useState(() => initialJob?.clientName || propUnits[0]?.clientName || '');
   const [clientPhone, setClientPhone] = useState(() => initialJob?.clientPhone || propUnits[0]?.clientPhone || '');
   const [clientEmail, setClientEmail] = useState(() => initialJob?.clientEmail || propUnits[0]?.clientEmail || '');
 
   const [engineerId, setEngineerId] = useState(() => {
     if (initialJob?.engineerId) return initialJob.engineerId;
-    const firstEng = propSupervisors.find((s) =>
-      (s.role || '').toUpperCase().includes('ENGINEER')
-    );
-    return firstEng?.id || '';
+    return '';
   });
 
   const [selectedCoworkerIds, setSelectedCoworkerIds] = useState(() => {
     if (initialJob?.assignedCoworkers && Array.isArray(initialJob.assignedCoworkers)) {
       return initialJob.assignedCoworkers.map((c) => c.id || c);
     }
-    return propCoworkers.slice(0, 2).map((c) => c.id);
+    return [];
   });
 
   const [technicianSearch, setTechnicianSearch] = useState('');
@@ -367,6 +369,66 @@ export default function CreateJobModal({
   const [parsedPriorityDays, setParsedPriorityDays] = useState(null);
   const [parsedDear, setParsedDear] = useState('');
   const [parsedBuildingName, setParsedBuildingName] = useState('');
+  const formRef = useRef(null);
+
+  useEffect(() => {
+    const onVoiceCommand = (e) => {
+      const intent = e?.detail;
+      if (!intent) return;
+      if (intent.action === 'fill_form' && intent.fields) {
+        const f = intent.fields;
+        if (f.priority) setPriority(f.priority);
+        if (f.flatNumber) setFlatNumber(f.flatNumber);
+        if (f.floor || f.floorNumber) setFloorNumber(String(f.floor || f.floorNumber));
+        if (f.resolutionDays || f.priorityDays) setParsedPriorityDays(Number(f.resolutionDays || f.priorityDays) || null);
+        if (f.clusterName || f.cluster) {
+          const clusterLabel = String(f.clusterName || f.cluster).toLowerCase();
+          const matchedCluster = clusters.find((cluster) =>
+            [cluster.name, cluster.code].some((label) => String(label || '').toLowerCase().includes(clusterLabel) || clusterLabel.includes(String(label || '').toLowerCase()))
+          );
+          if (matchedCluster) setClusterId(matchedCluster.id);
+        }
+        if (f.buildingName || f.building) {
+          const buildingLabel = String(f.buildingName || f.building).toLowerCase();
+          const matchedBuilding = buildings.find((building) =>
+            (!f.clusterName && !f.cluster || String(building.clusterId) === String(clusters.find((cluster) => [cluster.name, cluster.code].some((label) => String(label || '').toLowerCase().includes(String(f.clusterName || f.cluster).toLowerCase())))?.id)) &&
+            [building.name, building.buildingNumber].some((label) => String(label || '').toLowerCase().includes(buildingLabel) || buildingLabel.includes(String(label || '').toLowerCase()))
+          );
+          if (matchedBuilding) setBuildingId(matchedBuilding.id);
+        }
+        if (f.clientName) {
+          setSelectedClientId('');
+          setClientName(f.clientName);
+        }
+        if (f.clientPhone) setClientPhone(f.clientPhone);
+        if (f.clientEmail) setClientEmail(f.clientEmail);
+        if (f.servicesDetail) setServicesDetail(f.servicesDetail);
+        if (f.contractorNotes) setContractorNotes(f.contractorNotes);
+        if (f.specialInstructions) setSpecialInstructions(f.specialInstructions);
+        if (f.categoryName) {
+          const cat = categories.find((c) =>
+            (c.name || '').toLowerCase().includes(f.categoryName.toLowerCase())
+          );
+          if (cat) {
+            setCategoryId(cat.id);
+            if (f.problemName && cat.problems?.length) {
+              const prob = cat.problems.find((p) =>
+                (p.name || '').toLowerCase().includes(f.problemName.toLowerCase())
+              );
+              if (prob) setProblemId(prob.id);
+            } else if (cat.problems?.length) {
+              setProblemId(cat.problems[0].id);
+            }
+          }
+        }
+        onShowToast?.('Voice Assistant filled work order fields.', 'success');
+      } else if (intent.action === 'submit_form') {
+        formRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, [categories, clusters, buildings]);
   const [showPasteParser, setShowPasteParser] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [isParsingPaste, setIsParsingPaste] = useState(false);
@@ -626,19 +688,8 @@ export default function CreateJobModal({
         if (existingProb) {
           setProblemId(existingProb.id);
         } else {
-          const newProb = {
-            id: `prob_paste_${Date.now()}`,
-            name: targetProbName,
-            estimatedCost: 200,
-          };
-          const updatedCats = categories.map((c) =>
-            c.id === targetCat.id
-              ? { ...c, problems: [...(c.problems || []), newProb] }
-              : c
-          );
-          setCategories(updatedCats);
-          saveComplaintCategoriesToStorage(updatedCats);
-          setProblemId(newProb.id);
+          setProblemId('other_custom');
+          setCustomProblemName(targetProbName);
         }
       }
     }
@@ -662,15 +713,6 @@ export default function CreateJobModal({
   const [scheduledVisitTime, setScheduledVisitTime] = useState(() => initialJob?.scheduledVisitTime || '10:00 AM');
   const [specialInstructions, setSpecialInstructions] = useState(() => initialJob?.specialInstructions || '');
 
-  // Inline creation modals/prompts
-  const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
-  const [newCatName, setNewCatName] = useState('');
-  const [newCatProblemName, setNewCatProblemName] = useState('');
-
-  const [showAddProblemModal, setShowAddProblemModal] = useState(false);
-  const [newProblemName, setNewProblemName] = useState('');
-  const [newProblemCost, setNewProblemCost] = useState('200');
-
   // Available buildings for chosen cluster
   const availableBuildings = buildings.filter((b) => !clusterId || b.clusterId === clusterId);
 
@@ -681,13 +723,47 @@ export default function CreateJobModal({
     if (blds.length > 0) {
       setBuildingId(blds[0].id);
       updateClientDefaults(blds[0].id);
+      applyBuildingAssignedUser(blds[0]);
     }
   };
 
   const handleBuildingChange = (newBuildingId) => {
     setBuildingId(newBuildingId);
     updateClientDefaults(newBuildingId);
+    const bld = buildings.find((b) => String(b.id) === String(newBuildingId));
+    applyBuildingAssignedUser(bld);
   };
+
+  const applyBuildingAssignedUser = (bld) => {
+    if (!bld) return;
+    if (bld.supervisorId) {
+      const matched = engineerSupervisors.find((s) => String(s.id) === String(bld.supervisorId));
+      if (matched) {
+        setEngineerId(matched.id);
+        return;
+      }
+    }
+    if (bld.supervisorName && bld.supervisorName !== 'Not assigned') {
+      const matchedByName = engineerSupervisors.find(
+        (s) => (s.name || '').toLowerCase().trim() === bld.supervisorName.toLowerCase().trim()
+      );
+      if (matchedByName) {
+        setEngineerId(matchedByName.id);
+        return;
+      }
+    }
+    if (bld.supervisorId) {
+      setEngineerId(bld.supervisorId);
+    }
+  };
+
+  useEffect(() => {
+    if (isEditMode || engineerId || !buildingId) return;
+    const bld = buildings.find((b) => String(b.id) === String(buildingId));
+    if (bld) {
+      applyBuildingAssignedUser(bld);
+    }
+  }, [buildingId, buildings, supervisors]);
 
   const updateClientDefaults = (bldId) => {
     const unit = units.find((u) => u.buildingId === bldId);
@@ -710,67 +786,21 @@ export default function CreateJobModal({
     }
   };
 
-  // Inline Category creation
-  const handleSaveNewCategory = (e) => {
-    e?.preventDefault();
-    if (!newCatName.trim()) return;
-    const catId = `cat_${Date.now()}`;
-    const probId = `prob_${Date.now()}`;
-    const newProbName = newCatProblemName.trim() || 'General Issue';
-    const newCat = {
-      id: catId,
-      name: newCatName.trim(),
-      icon: 'wrench',
-      problems: [
-        { id: probId, name: newProbName, estimatedCost: 200 },
-        { id: `${catId}_other`, name: 'Other Custom Issue', estimatedCost: 150 },
-      ],
-    };
-    const next = [...categories, newCat];
-    setCategories(next);
-    saveComplaintCategoriesToStorage(next);
-    setCategoryId(catId);
-    setProblemId(probId);
-    setNewCatName('');
-    setNewCatProblemName('');
-    setShowAddCategoryModal(false);
-  };
-
-  // Inline Subcategory / Problem creation
-  const handleSaveNewProblem = (e) => {
-    e?.preventDefault();
-    if (!newProblemName.trim() || !categoryId) return;
-    const probId = `prob_${Date.now()}`;
-    const newProb = {
-      id: probId,
-      name: newProblemName.trim(),
-      estimatedCost: Number(newProblemCost) || 200,
-    };
-    const next = categories.map((c) => {
-      if (c.id === categoryId) {
-        return {
-          ...c,
-          problems: [...(c.problems || []), newProb],
-        };
-      }
-      return c;
-    });
-    setCategories(next);
-    saveComplaintCategoriesToStorage(next);
-    setProblemId(probId);
-    setNewProblemName('');
-    setShowAddProblemModal(false);
-  };
-
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!isEditMode && (!categoryId || (!problemId && !customProblemName.trim()))) {
+      onShowToast?.('Choose a complaint category and subcategory from the Supabase catalog, or add them first.', 'warning');
+      return;
+    }
 
     const selectedCluster = clusters.find((c) => c.id === clusterId);
     const selectedBuilding = buildings.find((b) => b.id === buildingId);
     const selectedCategory = categories.find((c) => c.id === categoryId);
     const selectedProblem = selectedCategory?.problems?.find((p) => p.id === problemId);
-    const selectedEngineer = supervisors.find((s) => s.id === engineerId);
-    const assignedCoworkers = coworkers.filter((cw) => selectedCoworkerIds.includes(cw.id));
+    const selectedEngineer = supervisors.find((s) => String(s.id) === String(engineerId));
+    const assignedCoworkers = canAssignCoworkers
+      ? coworkers.filter((cw) => selectedCoworkerIds.includes(cw.id))
+      : (initialJob?.assignedCoworkers || []);
 
     const finalCategoryName =
       categoryId === 'other' && customCategoryName.trim()
@@ -821,6 +851,7 @@ export default function CreateJobModal({
         flatId: finalFlatId || initialJob.flatId || null,
         locationType,
         flatNumber: finalFlatNumber,
+        floor: floorNumber.trim(),
         commonAreaSection: locationType === 'Common Area' ? commonAreaSection : undefined,
         complaintType: contractType,
         complaintSource,
@@ -886,6 +917,7 @@ export default function CreateJobModal({
         flatId: finalFlatId,
         locationType,
         flatNumber: finalFlatNumber || '101',
+        floor: floorNumber.trim(),
         commonAreaSection: locationType === 'Common Area' ? commonAreaSection : undefined,
         complaintType: contractType,
         complaintSource,
@@ -898,8 +930,15 @@ export default function CreateJobModal({
         clientName: clientName.trim(),
         clientPhone: clientPhone.trim(),
         clientEmail: clientEmail.trim(),
-        coordinatorId: 'coord_1',
-        coordinatorName: 'Fatima Al-Nuaimi (Coordinator)',
+        coordinatorId: currentUser?.id ? String(currentUser.id) : 'coord_1',
+        coordinatorName:
+          currentUser?.name ||
+          currentUser?.fullName ||
+          currentUser?.username ||
+          currentUser?.email ||
+          FACILITY_ROLES[activeRole]?.name ||
+          'Operations Coordinator',
+        createdBy: currentUser?.name || currentUser?.fullName || currentUser?.email || FACILITY_ROLES[activeRole]?.name || '',
         engineerId,
         engineerUserId: selectedEngineer?.userId || null,
         engineerUsername: selectedEngineer?.username || '',
@@ -909,17 +948,19 @@ export default function CreateJobModal({
         scheduledVisitDate,
         scheduledVisitTime,
         specialInstructions: specialInstructions.trim(),
-        status: 'NEW',
+        status: engineerId ? 'ASSIGNED_TO_ENGINEER' : 'NEW',
         beforePhotos: [],
         afterPhotos: [],
         notes: [`Work order created via Operations Console by ${FACILITY_ROLES[activeRole]?.name || activeRole}`],
         materials: [],
         statusHistory: [
           {
-            status: 'NEW',
+            status: engineerId ? 'ASSIGNED_TO_ENGINEER' : 'NEW',
             userName: `${FACILITY_ROLES[activeRole]?.name || activeRole}`,
             timestamp: now,
-            notes: 'Work order initialized in intake queue',
+            notes: engineerId
+              ? `Work order created and assigned to site engineer ${selectedEngineer?.name || engineerId}`
+              : 'Work order initialized in intake queue; awaiting site engineer assignment',
           },
         ],
         approvalHistory: [],
@@ -946,7 +987,7 @@ export default function CreateJobModal({
   return (
     <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full shadow-sm flex flex-col overflow-hidden">
       {/* Page Header */}
-      <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="px-4 sm:px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/50 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -990,7 +1031,7 @@ export default function CreateJobModal({
       </div>
 
       {/* Form Body */}
-      <form onSubmit={handleSubmit} className="p-6 space-y-6 flex-1 text-xs">
+      <form ref={formRef} onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-6 flex-1 text-xs overflow-y-auto">
         {/* One-Click Paste Work-Order Parser */}
         {!isEditMode && showPasteParser && (
           <div className="p-4 rounded-xl border border-indigo-500/30 bg-indigo-500/5 space-y-2.5">
@@ -1072,6 +1113,14 @@ export default function CreateJobModal({
             {/* Location Type */}
             <div>
               <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">Location Type:</label>
+              <input
+                type="hidden"
+                data-draft-include
+                data-draft-field="location-type"
+                name="locationType"
+                value={locationType}
+                onChange={(event) => setLocationType(event.currentTarget.value)}
+              />
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -1098,7 +1147,7 @@ export default function CreateJobModal({
           </div>
 
           {/* Flat # or Common Area dropdown */}
-          <div className="pt-2">
+          <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
             {locationType === 'Flat' ? (
               <div className="w-full sm:w-2/3">
                 <SearchableCombobox
@@ -1148,6 +1197,19 @@ export default function CreateJobModal({
                 />
               </div>
             )}
+            <div className="w-full sm:w-2/3">
+              <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">Floor (optional):</label>
+              <input
+                type="text"
+                data-draft-include
+                data-draft-field="floor-number"
+                name="floor"
+                value={floorNumber}
+                onChange={(e) => setFloorNumber(e.target.value)}
+                placeholder="e.g. 01"
+                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
+              />
+            </div>
           </div>
         </div>
 
@@ -1158,24 +1220,6 @@ export default function CreateJobModal({
               <Wrench className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               2. Complaint Category & Problem Specification
             </h3>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddCategoryModal(true)}
-                className="px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-blue-600 dark:text-blue-400 font-bold text-[11px] flex items-center gap-1 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>+ Add New Category</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAddProblemModal(true)}
-                className="px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-indigo-600 dark:text-indigo-400 font-bold text-[11px] flex items-center gap-1 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>+ Add Problem</span>
-              </button>
-            </div>
           </div>
 
           {/* Category Searchable Combobox */}
@@ -1188,7 +1232,7 @@ export default function CreateJobModal({
                 const cat = categories.find((c) => c.id === newId);
                 if (cat && cat.problems && cat.problems.length > 0) {
                   setProblemId(cat.problems[0].id);
-                }
+                } else setProblemId('');
               }}
               options={categories.map((c) => ({
                 value: c.id,
@@ -1197,12 +1241,6 @@ export default function CreateJobModal({
               }))}
               placeholder="Search complaint category..."
               searchPlaceholder="Filter categories..."
-              allowCreate={true}
-              createPrompt="+ Add Custom Category"
-              onCreate={(name) => {
-                setNewCatName(name);
-                setShowAddCategoryModal(true);
-              }}
             />
 
             {/* Subcategory Combobox */}
@@ -1217,38 +1255,7 @@ export default function CreateJobModal({
               }))}
               placeholder="Search problem specification..."
               searchPlaceholder="Filter problems..."
-              allowCreate={true}
-              createPrompt="+ Add Custom Problem"
-              onCreate={(name) => {
-                setNewProblemName(name);
-                setShowAddProblemModal(true);
-              }}
             />
-          </div>
-
-          {/* Quick Category Grid Selection */}
-          <div>
-            <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1.5">
-              Quick Category Selector:
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {categories.map((cat) => (
-                <button
-                  type="button"
-                  key={cat.id}
-                  onClick={() => {
-                    setCategoryId(cat.id);
-                    setProblemId(cat.problems?.[0]?.id || 'other_custom');
-                  }}
-                  className={`p-2.5 rounded-xl border text-left transition-all ${categoryId === cat.id
-                    ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 shadow-sm font-bold'
-                    : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 hover:border-neutral-300'
-                    }`}
-                >
-                  <span className="text-xs block truncate">{cat.name}</span>
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* Custom Category Input if "other" is selected */}
@@ -1266,31 +1273,6 @@ export default function CreateJobModal({
               />
             </div>
           )}
-
-          {/* Specific Problem Chips */}
-          <div>
-            <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1.5">
-              Quick Subcategory / Issue Chips:
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {currentCategory?.problems?.map((prob) => (
-                <button
-                  type="button"
-                  key={prob.id}
-                  onClick={() => setProblemId(prob.id)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${problemId === prob.id
-                    ? 'border-blue-600 bg-blue-600 text-white font-bold'
-                    : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                    }`}
-                >
-                  <span>{prob.name}</span>
-                  {prob.estimatedCost && (
-                    <span className="text-[10px] opacity-75 ml-1.5 font-mono">~AED {prob.estimatedCost}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
 
           {/* Custom Problem Input if "other_custom" is selected */}
           {problemId === 'other_custom' && (
@@ -1391,40 +1373,76 @@ export default function CreateJobModal({
               3. Client / Resident Information
             </h3>
             {propClients.length > 0 && (
-              <div className="w-full sm:w-72">
-                <SearchableCombobox
-                  value=""
-                  onChange={(clientId) => {
-                    const matched = propClients.find((c) => String(c.id) === String(clientId));
-                    if (matched) {
-                      setClientName(matched.name || '');
-                      setClientPhone(matched.phone || '');
-                      setClientEmail(matched.email || '');
-                      if (matched.contractType) setContractType(matched.contractType);
-                      onShowToast?.(`Auto-filled client details for "${matched.name}"`, 'info');
-                    }
-                  }}
-                  options={propClients.map((c) => ({
-                    value: c.id,
-                    label: c.name,
-                    sublabel: `${c.company || c.contractType || 'Client'}${c.phone ? ` • ${c.phone}` : ''}`,
-                  }))}
-                  placeholder="Quick Auto-Fill from Clients (e.g. Relaam)..."
-                  searchPlaceholder="Search registered client..."
-                  allowCreate={false}
-                />
+              <div className="w-full sm:w-80 flex items-center gap-2">
+                <div className="flex-1">
+                  <SearchableCombobox
+                    value={selectedClientId}
+                    onChange={(clientId) => {
+                      if (!clientId) {
+                        setSelectedClientId('');
+                        return;
+                      }
+                      const matched = propClients.find((c) => String(c.id) === String(clientId));
+                      if (matched) {
+                        setSelectedClientId(String(matched.id));
+                        setClientName(matched.name || '');
+                        setClientPhone(matched.phone || '');
+                        setClientEmail(matched.email || '');
+                        if (matched.contractType) setContractType(matched.contractType);
+                        onShowToast?.(`Auto-filled client details for "${matched.name}"`, 'info');
+                      }
+                    }}
+                    options={[
+                      {
+                        value: '',
+                        label: '-- Enter Manually --',
+                        sublabel: 'Type custom client details below',
+                      },
+                      ...propClients.map((c) => ({
+                        value: String(c.id),
+                        label: c.name,
+                        sublabel: `${c.contractType || 'Client'}${c.phone ? ` • ${c.phone}` : ''}`,
+                      })),
+                    ]}
+                    placeholder="Select Client or Enter Manually..."
+                    searchPlaceholder="Search registered client..."
+                    allowCreate={false}
+                  />
+                </div>
+                {selectedClientId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedClientId('')}
+                    className="px-2.5 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-bold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 shrink-0"
+                    title="Switch to manual entry"
+                  >
+                    Manual
+                  </button>
+                )}
               </div>
             )}
           </div>
+          {selectedClientId && (
+            <p className="text-[11px] text-blue-600 dark:text-blue-400 font-medium">
+              Client selected from directory — fields are locked. Switch to &quot;-- Enter Manually --&quot; to edit manually.
+            </p>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">Contact Name:</label>
               <input
                 type="text"
                 value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
-                required
-                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-medium"
+                onChange={(e) => {
+                  if (!selectedClientId) setClientName(e.target.value);
+                }}
+                readOnly={Boolean(selectedClientId)}
+                placeholder="Client / Resident Name"
+                className={`w-full px-3 py-2 rounded-lg border font-medium ${
+                  selectedClientId
+                    ? 'bg-neutral-100 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400 cursor-not-allowed'
+                    : 'bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white'
+                }`}
               />
             </div>
             <div>
@@ -1432,17 +1450,31 @@ export default function CreateJobModal({
               <input
                 type="text"
                 value={clientPhone}
-                onChange={(e) => setClientPhone(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-medium"
+                onChange={(e) => {
+                  if (!selectedClientId) setClientPhone(e.target.value);
+                }}
+                readOnly={Boolean(selectedClientId)}
+                className={`w-full px-3 py-2 rounded-lg border font-medium ${
+                  selectedClientId
+                    ? 'bg-neutral-100 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400 cursor-not-allowed'
+                    : 'bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white'
+                }`}
               />
             </div>
             <div>
               <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">Email Address:</label>
               <input
-                type="email"
+                type="text"
                 value={clientEmail}
-                onChange={(e) => setClientEmail(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-medium"
+                onChange={(e) => {
+                  if (!selectedClientId) setClientEmail(e.target.value);
+                }}
+                readOnly={Boolean(selectedClientId)}
+                className={`w-full px-3 py-2 rounded-lg border font-medium ${
+                  selectedClientId
+                    ? 'bg-neutral-100 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400 cursor-not-allowed'
+                    : 'bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white'
+                }`}
               />
             </div>
           </div>
@@ -1456,24 +1488,37 @@ export default function CreateJobModal({
           </h3>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {/* Lead Engineer Combobox (from user_roles where role = ENGINEER) */}
+            {/* Lead Engineer Combobox (from user_roles where role = ENGINEER / SUPERVISOR) */}
             <SearchableCombobox
-              label="Lead Site Engineer / Supervisor:"
+              label="Assign Lead Site Engineer / Supervisor (optional):"
               value={engineerId}
               onChange={(val) => setEngineerId(val)}
-              options={engineerSupervisors.map((s) => ({
-                value: s.id,
-                label: s.name,
-                sublabel: `${s.role || 'ENGINEER'}${s.username ? ` • @${s.username}` : ''}${s.phone && !s.phone.startsWith('@') ? ` • ${s.phone}` : ''}`,
-              }))}
+              options={(() => {
+                const baseOpts = engineerSupervisors.map((s) => ({
+                  value: s.id,
+                  label: s.name,
+                  sublabel: `${s.role || 'ENGINEER'}${s.username ? ` • @${s.username}` : ''}${s.phone && !s.phone.startsWith('@') ? ` • ${s.phone}` : ''}`,
+                }));
+                const currentBld = buildings.find((b) => String(b.id) === String(buildingId));
+                if (
+                  currentBld?.supervisorId &&
+                  !baseOpts.some((o) => String(o.value) === String(currentBld.supervisorId))
+                ) {
+                  baseOpts.unshift({
+                    value: currentBld.supervisorId,
+                    label: currentBld.supervisorName || 'Building Assigned Lead',
+                    sublabel: 'Assigned on Building',
+                  });
+                }
+                return baseOpts;
+              })()}
               placeholder={
                 engineerSupervisors.length === 0
-                  ? 'No ENGINEER users in user_roles...'
-                  : 'Select Lead Engineer...'
+                  ? 'No ENGINEER/SUPERVISOR users in user_roles...'
+                  : 'Assign now or after creating the job...'
               }
               searchPlaceholder="Search engineer..."
               allowCreate={false}
-              required
             />
 
             <div>
@@ -1502,8 +1547,22 @@ export default function CreateJobModal({
             </div>
           </div>
 
-          {/* Coworkers Search & Multiselect */}
+          {/* Technician assignment belongs to the assigned site engineer. */}
+          {canAssignCoworkers && (
           <div className="space-y-2">
+            <input
+              type="hidden"
+              data-draft-include
+              data-draft-field="selected-technicians"
+              name="selectedCoworkerIds"
+              value={JSON.stringify(selectedCoworkerIds)}
+              onChange={(event) => {
+                try {
+                  const ids = JSON.parse(event.currentTarget.value);
+                  if (Array.isArray(ids)) setSelectedCoworkerIds(ids);
+                } catch { /* Ignore a malformed saved selection. */ }
+              }}
+            />
             <div className="flex items-center justify-between">
               <label className="block text-neutral-500 dark:text-neutral-400 font-mono">
                 Assign Field Technicians (Coworkers):
@@ -1546,6 +1605,7 @@ export default function CreateJobModal({
               </div>
             )}
           </div>
+          )}
 
           <div>
             <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">
@@ -1597,130 +1657,6 @@ export default function CreateJobModal({
           </button>
         </div>
       </form>
-
-      {/* Modal: Add New Category Inline */}
-      {showAddCategoryModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-5 w-full max-w-md shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-100">
-            <div className="flex items-center justify-between">
-              <h4 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
-                <Plus className="w-4 h-4 text-blue-600" />
-                <span>Add New Complaint Category</span>
-              </h4>
-              <button
-                onClick={() => setShowAddCategoryModal(false)}
-                className="text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveNewCategory} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-neutral-500 font-mono mb-1">Category Name:</label>
-                <input
-                  type="text"
-                  value={newCatName}
-                  onChange={(e) => setNewCatName(e.target.value)}
-                  placeholder="e.g. Swimming Pool & Filtration, Security Systems"
-                  required
-                  autoFocus
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-neutral-500 font-mono mb-1">First Problem / Issue Subcategory:</label>
-                <input
-                  type="text"
-                  value={newCatProblemName}
-                  onChange={(e) => setNewCatProblemName(e.target.value)}
-                  placeholder="e.g. Pump Cavitation & Pressure Drop"
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddCategoryModal(false)}
-                  className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
-                >
-                  Add Category
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Add New Subcategory / Problem Inline */}
-      {showAddProblemModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-5 w-full max-w-md shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-100">
-            <div className="flex items-center justify-between">
-              <h4 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
-                <Plus className="w-4 h-4 text-indigo-600" />
-                <span>Add Subcategory to {currentCategory?.name || 'Category'}</span>
-              </h4>
-              <button
-                onClick={() => setShowAddProblemModal(false)}
-                className="text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveNewProblem} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-neutral-500 font-mono mb-1">Problem / Issue Subcategory Name:</label>
-                <input
-                  type="text"
-                  value={newProblemName}
-                  onChange={(e) => setNewProblemName(e.target.value)}
-                  placeholder="e.g. Thermostat sensor replacement"
-                  required
-                  autoFocus
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-neutral-500 font-mono mb-1">Estimated Cost (AED):</label>
-                <input
-                  type="number"
-                  value={newProblemCost}
-                  onChange={(e) => setNewProblemCost(e.target.value)}
-                  placeholder="e.g. 250"
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddProblemModal(false)}
-                  className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
-                >
-                  Add Subcategory
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

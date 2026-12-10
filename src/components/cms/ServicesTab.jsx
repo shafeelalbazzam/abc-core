@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { showAppToast } from '../../utils/showAppToast';
 import {
   Wrench,
   Plus,
@@ -235,7 +236,7 @@ function MultiImageUploader({
     if (!files || files.length === 0) return;
     const validFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
     if (validFiles.length === 0) {
-      alert('Please select valid image files (PNG, JPG, WebP, SVG).');
+      showAppToast('Please select valid image files (PNG, JPG, WebP, SVG).');
       return;
     }
 
@@ -920,7 +921,7 @@ export default function ServicesTab({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-6 space-y-6 text-sm overflow-y-auto">
+            <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-5 sm:space-y-6 text-sm overflow-y-auto">
               {/* Category / Main Service Preset Picker */}
               <div className="space-y-1.5 p-4 rounded-lg bg-emerald-50/50 dark:bg-neutral-900/60 border border-emerald-200/70 dark:border-neutral-800">
                 <label className="block text-xs font-mono uppercase text-emerald-800 dark:text-emerald-400 font-bold flex items-center gap-1.5">

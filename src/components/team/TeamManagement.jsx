@@ -1,4 +1,5 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { showAppToast } from '../../utils/showAppToast';
 import {
   Users,
   Plus,
@@ -15,7 +16,6 @@ import {
   Shield,
   Upload,
   Image as ImageIcon,
-  Building2,
   CheckCircle2,
   Lock,
   KeyRound,
@@ -25,6 +25,44 @@ import {
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
 import ConfirmDialog from '../common/ConfirmDialog';
 import { isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
+import { DEFAULT_AVATAR_URL, getProfileAvatar, handleProfileAvatarError } from '../../utils/defaultAvatar';
+
+const STAFF_ROLE_OPTIONS = [
+  'IT',
+  'Facilities Operations Manager',
+  'Client Relations & Support / Coordinator',
+  'Site Engineer / Supervisor',
+  'Technician',
+];
+
+function normalizeStaffRole(role) {
+  const value = String(role || '').toLowerCase().trim();
+  if (['admin', 'administrator', 'staff director', 'super admin', 'system administrator'].includes(value)) return role;
+  if (['it', 'it support lead', 'it support', 'software engineer', 'it admin', 'both above'].includes(value)) return 'IT';
+  if (value.includes('facilities') && value.includes('manager')) return 'Facilities Operations Manager';
+  if (value.includes('client relation') || value.includes('client support') || value === 'operations coordinator') {
+    return 'Client Relations & Support / Coordinator';
+  }
+  if ((value.includes('site') && value.includes('engineer')) || value === 'supervisor' || value.includes('site supervisor')) return 'Site Engineer / Supervisor';
+  if (value.includes('technician') || value.includes('coworker') || value === 'field technician') return 'Technician';
+  return role || 'IT';
+}
+
+// Keep the legacy department column in saved records for sign-in compatibility; Staff Directory does not expose it.
+function departmentForStaffRole(role, previousDepartment = '', previousRole = '') {
+  const normalized = normalizeStaffRole(role);
+  const originalValue = String(role || '').toLowerCase().trim();
+  if (['admin', 'administrator', 'staff director', 'super admin', 'system administrator'].includes(originalValue)) return 'Admin';
+  if (previousDepartment === 'Admin' && role === previousRole) return 'Admin';
+  if (normalized === 'IT') return 'IT Department';
+  if (STAFF_ROLE_OPTIONS.includes(normalized)) return 'Facilities Management';
+  return previousDepartment || 'Facilities Management';
+}
+
+function staffRoleOptions(currentRole) {
+  const normalized = normalizeStaffRole(currentRole);
+  return STAFF_ROLE_OPTIONS.includes(normalized) ? STAFF_ROLE_OPTIONS : [...STAFF_ROLE_OPTIONS, normalized];
+}
 
 export default function TeamManagement({
   teamMembers = [],
@@ -36,9 +74,10 @@ export default function TeamManagement({
 }) {
   const { isAlerting, handleBackdropClick } = useWindowsModalAlert();
   const fileInputRef = useRef(null);
+  const staffFormRef = useRef(null);
 
   const [search, setSearch] = useState('');
-  const [selectedDept, setSelectedDept] = useState('All Departments');
+  const [selectedRole, setSelectedRole] = useState('All Roles');
   const [selectedStatus, setSelectedStatus] = useState('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -52,40 +91,6 @@ export default function TeamManagement({
   const [emailError, setEmailError] = useState('');
   const [adminError, setAdminError] = useState('');
   const [isCheckingEmail, setIsCheckingEmail] = useState(false);
-
-  // All Standard Departments
-  const allDepartments = [
-    'Admin',
-    'IT Department',
-    'Finance & Accounts',
-    'HR',
-    'Facilities Management'
-  ];
-
-  // Role Category mapping per Department
-  const departmentRoles = {
-    'Admin': [
-      'Admin',
-      'Staff Director'
-    ],
-    'IT Department': [
-      'IT Support Lead',
-      'Software Engineer',
-      'IT Admin',
-      'Both Above'
-    ],
-    'Finance & Accounts': [
-      'Finance Manager',
-      'Senior Accountant'
-    ],
-    'HR': [
-      'HR Director'
-    ],
-    'Facilities Management': [
-      'Facilities Operations Manager',
-      'Client Relations & Support'
-    ]
-  };
 
   // Helper functions to identify Admin accounts
   const isMemberAdmin = (m) => {
@@ -101,38 +106,41 @@ export default function TeamManagement({
 
   // Check if an active Admin already exists in team list (excluding the member currently being edited)
   const activeAdminMember = teamMembers.find((m) => isMemberActiveAdmin(m));
-  const hasActiveAdminExcludingCurrent = teamMembers.some(
-    (m) => isMemberActiveAdmin(m) && (!editingMember || m.id !== editingMember.id)
-  );
-
-  // Modal Department options: Remove 'Admin' if an active Admin already exists
-  const modalDepartments = hasActiveAdminExcludingCurrent
-    ? allDepartments.filter((dept) => dept !== 'Admin')
-    : allDepartments;
-
-  // Modal Role options: Remove 'Admin' and 'Staff Director' if an active Admin already exists
-  const getModalRoles = (dept) => {
-    const rawRoles = departmentRoles[dept] || ['Staff Member'];
-    if (hasActiveAdminExcludingCurrent) {
-      return rawRoles.filter((r) => {
-        const lr = r.toLowerCase().trim();
-        return lr !== 'admin' && lr !== 'staff director';
-      });
-    }
-    return rawRoles;
-  };
-
   const [formData, setFormData] = useState({
     name: '',
     email: '',
-    department: 'IT Department',
-    role: 'IT Support Lead',
+    role: 'IT',
     status: 'Active',
     phone: ' ',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
+    avatar: DEFAULT_AVATAR_URL,
     password: '',
     confirmPassword: ''
   });
+
+  useEffect(() => {
+    const onVoiceCommand = (e) => {
+      const intent = e?.detail;
+      if (!intent) return;
+      if (intent.action === 'open_create_staff') {
+        handleOpenAdd();
+      } else if (intent.action === 'fill_form' && intent.fields && isModalOpen) {
+        const f = intent.fields;
+        setFormData((prev) => ({
+          ...prev,
+          ...(f.name ? { name: f.name } : {}),
+          ...(f.email ? { email: f.email } : {}),
+          ...(f.phone ? { phone: f.phone } : {}),
+          ...(f.role ? { role: normalizeStaffRole(f.role) } : {}),
+          ...(f.status ? { status: f.status } : {}),
+          ...(f.password ? { password: f.password, confirmPassword: f.password } : {}),
+        }));
+      } else if (intent.action === 'submit_form' && isModalOpen) {
+        staffFormRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, [isModalOpen]);
 
   const filtered = teamMembers.filter((m) => {
     const term = search.toLowerCase().trim();
@@ -140,13 +148,14 @@ export default function TeamManagement({
       !term ||
       m.name?.toLowerCase().includes(term) ||
       m.email?.toLowerCase().includes(term) ||
-      (m.role && m.role.toLowerCase().includes(term)) ||
-      (m.department && m.department.toLowerCase().includes(term));
-    const matchesDept = selectedDept === 'All Departments' || m.department === selectedDept;
+      (m.role && m.role.toLowerCase().includes(term));
+    const matchesRole = selectedRole === 'All Roles' || normalizeStaffRole(m.role) === selectedRole;
     const currentStatus = m.status || 'Active';
     const matchesStatus = selectedStatus.trim() === 'All' || currentStatus === selectedStatus.trim();
-    return matchesSearch && matchesDept && matchesStatus;
+    return matchesSearch && matchesRole && matchesStatus;
   });
+
+  const roleFilterOptions = STAFF_ROLE_OPTIONS;
 
   const handleOpenAdd = () => {
     setEditingMember(null);
@@ -156,18 +165,13 @@ export default function TeamManagement({
     setShowPassword(false);
     setShowConfirmPassword(false);
 
-    // If active admin already exists, default to 'IT Department'. If no active admin exists, default to 'Admin'.
-    const defaultDept = hasActiveAdminExcludingCurrent ? 'IT Department' : 'Admin';
-    const availableRoles = getModalRoles(defaultDept);
-
     setFormData({
       name: '',
       email: '',
-      department: defaultDept,
-      role: availableRoles[0] || 'IT Support Lead',
+      role: STAFF_ROLE_OPTIONS[0],
       status: 'Active',
       phone: '',
-      avatar: `https://images.unsplash.com/photo-${1534528741775 + Math.floor(Math.random() * 1000)}?w=100&h=100&fit=crop&crop=faces`,
+      avatar: DEFAULT_AVATAR_URL,
       password: '',
       confirmPassword: ''
     });
@@ -181,30 +185,19 @@ export default function TeamManagement({
     setAdminError('');
     setShowPassword(false);
     setShowConfirmPassword(false);
-    const memberDept = allDepartments.includes(member.department) ? member.department : 'IT Department';
     setFormData({
       name: member.name || '',
       email: member.email || '',
-      department: memberDept,
-      role: member.role || departmentRoles[memberDept]?.[0] || 'IT Support Lead',
+      role: isMemberAdmin(member) && !['admin', 'administrator', 'staff director', 'super admin', 'system administrator'].includes(String(member.role || '').toLowerCase().trim())
+        ? 'Admin'
+        : normalizeStaffRole(member.role),
       status: member.status === 'Inactive' ? 'Inactive' : 'Active',
       phone: member.phone || '',
-      avatar: member.avatar || '',
+      avatar: getProfileAvatar(member.avatar),
       password: member.password || '',
       confirmPassword: member.password || ''
     });
     setIsModalOpen(true);
-  };
-
-  const handleDepartmentChange = (newDept) => {
-    const roles = getModalRoles(newDept);
-    const defaultRoleForDept = roles[0] || 'Staff Member';
-    setFormData((prev) => ({
-      ...prev,
-      department: newDept,
-      role: defaultRoleForDept
-    }));
-    if (adminError) setAdminError('');
   };
 
   const handleFileChange = (e) => {
@@ -214,7 +207,7 @@ export default function TeamManagement({
 
   const processImageFile = (file) => {
     if (!file.type.startsWith('image/')) {
-      alert('Please upload an image file (PNG, JPG, SVG, WebP).');
+      showAppToast('Please upload an image file (PNG, JPG, SVG, WebP).');
       return;
     }
     const reader = new FileReader();
@@ -285,7 +278,7 @@ export default function TeamManagement({
   };
 
   const validateAdminAvailability = async (memberData) => {
-    // Only restrict if setting department to Admin or role to Admin/Staff Director and status is Active
+    // Only restrict a legacy Admin or Staff Director account while it is active.
     if (!isMemberAdmin(memberData) || memberData.status === 'Inactive') {
       setAdminError('');
       return true;
@@ -333,8 +326,14 @@ export default function TeamManagement({
     e.preventDefault();
     if (!formData.name.trim() || !formData.email.trim()) return;
 
+    const memberData = {
+      ...editingMember,
+      ...formData,
+      department: departmentForStaffRole(formData.role, editingMember?.department, editingMember?.role),
+    };
+
     // Check single active admin rule
-    const isAdminAllowed = await validateAdminAvailability(formData);
+    const isAdminAllowed = await validateAdminAvailability(memberData);
     if (!isAdminAllowed) return;
 
     // Check duplicate email
@@ -373,7 +372,7 @@ export default function TeamManagement({
     setPasswordError('');
 
     // Separate confirmPassword out of saved object
-    const { confirmPassword, ...memberPayload } = formData;
+    const { confirmPassword, ...memberPayload } = memberData;
     const finalPassword = memberPayload.password || editingMember?.password || '';
 
     if (editingMember) {
@@ -412,12 +411,12 @@ export default function TeamManagement({
   };
 
   return (
-    <div className="p-6 space-y-6 overflow-y-auto h-full text-neutral-900 dark:text-neutral-200 transition-colors">
+    <div className="min-w-0 p-3 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto h-full text-neutral-900 dark:text-neutral-200 transition-colors">
       {/* Top Banner & Add CTA */}
-      <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 bg-white dark:bg-neutral-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+      <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-3.5 sm:p-5 bg-white dark:bg-neutral-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div>
-          <h2 className="text-2xl font-bold text-neutral-900 dark:text-white tracking-tight flex items-center gap-2.5">
-            <Users className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+          <h2 className="text-lg sm:text-2xl font-bold text-neutral-900 dark:text-white tracking-tight flex items-center gap-2.5">
+            <Users className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>Staff Directory & Access Management</span>
           </h2>
           <p className="text-sm text-neutral-600 dark:text-neutral-400 mt-1">
@@ -449,7 +448,7 @@ export default function TeamManagement({
         )}
       </div>
 
-      {/* Filter and Search Bar: Integrated Department & Status Filter */}
+      {/* Filter and Search Bar: Role & Status Filter */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 border border-neutral-200 dark:border-neutral-800 rounded-lg bg-white dark:bg-neutral-950 shadow-xs">
         <div className="relative flex-1 max-w-xl flex items-center">
           <Search className="w-4 h-4 absolute left-3 top-3 text-neutral-400 pointer-events-none" />
@@ -464,20 +463,19 @@ export default function TeamManagement({
 
         {/* Filters */}
         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-          {/* Department Filter */}
+          {/* Role Filter */}
           <div className="flex items-center gap-1.5 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded px-2.5 py-1.5">
-            <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <select
-              value={selectedDept}
-              onChange={(e) => setSelectedDept(e.target.value)}
+              value={selectedRole}
+              onChange={(e) => setSelectedRole(e.target.value)}
               className="bg-transparent text-xs font-mono font-bold text-neutral-700 dark:text-neutral-200 focus:outline-none cursor-pointer"
             >
-              <option value="All Departments" className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
-                All Departments
+              <option value="All Roles" className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
+                All Roles
               </option>
-              {allDepartments.map((dept) => (
-                <option key={dept} value={dept} className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
-                  {dept}
+              {roleFilterOptions.map((role) => (
+                <option key={role} value={role} className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100">
+                  {role}
                 </option>
               ))}
             </select>
@@ -523,19 +521,17 @@ export default function TeamManagement({
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <img
-                      src={member.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces'}
+                      src={getProfileAvatar(member.avatar)}
                       alt={member.name}
                       className="w-12 h-12 rounded-full object-cover border border-neutral-200 dark:border-neutral-700 p-0.5"
-                      onError={(e) => {
-                        e.target.src = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces';
-                      }}
+                      onError={handleProfileAvatarError}
                     />
                     <div>
                       <h3 className="text-base font-bold text-neutral-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                         {member.name}
                       </h3>
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 font-mono font-semibold">
-                        {member.role}
+                         {isMemberAdmin(member) ? 'Admin' : normalizeStaffRole(member.role)}
                       </p>
                     </div>
                   </div>
@@ -556,10 +552,6 @@ export default function TeamManagement({
                   <div className="flex items-center gap-2">
                     <Mail className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
                     <span className="truncate text-neutral-800 dark:text-neutral-300">{member.email}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-neutral-500">Department:</span>
-                    <span className="text-neutral-900 dark:text-neutral-200 font-medium">{member.department || 'IT Department'}</span>
                   </div>
                   {member.phone && (
                     <div className="flex items-center justify-between">
@@ -653,7 +645,7 @@ export default function TeamManagement({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4 text-sm max-h-[82vh] overflow-y-auto">
+            <form ref={staffFormRef} onSubmit={handleSubmit} className="p-5 space-y-4 text-sm max-h-[82vh] overflow-y-auto">
               {/* Full Name */}
               <div>
                 <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5 font-bold">
@@ -823,46 +815,24 @@ export default function TeamManagement({
 
 
 
-              {/* Department & Role Category */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Department Selection */}
-                <div>
-                  <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5 font-bold">
-                    Department Category *
-                  </label>
-                  <select
-                    value={formData.department}
-                    onChange={(e) => handleDepartmentChange(e.target.value)}
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 text-xs font-medium"
-                  >
-                    {modalDepartments.map((dept) => (
-                      <option key={dept} value={dept}>
-                        {dept}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Role (Set to Department Category) */}
-                <div>
-                  <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5 font-bold">
-                    Role ({formData.department}) *
-                  </label>
-                  <select
-                    value={formData.role}
-                    onChange={(e) => {
-                      setFormData({ ...formData, role: e.target.value });
-                      if (adminError) setAdminError('');
-                    }}
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 text-xs font-medium"
-                  >
-                    {getModalRoles(formData.department).map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5 font-bold">
+                  Role *
+                </label>
+                <select
+                  value={formData.role}
+                  onChange={(e) => {
+                    setFormData({ ...formData, role: e.target.value });
+                    if (adminError) setAdminError('');
+                  }}
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 text-xs font-medium"
+                >
+                  {staffRoleOptions(formData.role).map((role) => (
+                    <option key={role} value={role}>
+                      {role}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Status (Active / Inactive) & Phone */}
@@ -925,18 +895,16 @@ export default function TeamManagement({
                     <div className="flex items-center gap-4">
                       <div className="w-16 h-16 rounded-full border-2 border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 p-0.5 flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
                         <img
-                          src={formData.avatar}
+                          src={getProfileAvatar(formData.avatar)}
                           alt="Staff Preview"
                           className="w-full h-full rounded-full object-cover"
-                          onError={(e) => {
-                            e.target.style.display = 'none';
-                          }}
+                          onError={handleProfileAvatarError}
                         />
                       </div>
                       <div className="space-y-1.5 flex-1 min-w-0">
                         <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Photo ready</span>
+                          <span>{formData.avatar === DEFAULT_AVATAR_URL ? 'Default profile image' : 'Photo ready'}</span>
                         </p>
                         <div className="flex items-center gap-2">
                           <button

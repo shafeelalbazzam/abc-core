@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Users,
   Plus,
@@ -7,16 +7,10 @@ import {
   Search,
   Phone,
   Mail,
-  Building2,
-  FileSpreadsheet,
   X,
   Check,
 } from 'lucide-react';
-import {
-  syncClientToSupabase,
-  deleteClientFromSupabase,
-} from '../../services/facilitiesService';
-import { exportSnagReportToExcel } from '../../utils/excelExport';
+import ConfirmDialog from '../common/ConfirmDialog';
 
 export default function ClientsManager({
   clients = [],
@@ -27,25 +21,48 @@ export default function ClientsManager({
   const [searchQuery, setSearchQuery] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingClient, setEditingClient] = useState(null);
+  const [pendingDeleteClient, setPendingDeleteClient] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const clientFormRef = useRef(null);
   const [form, setForm] = useState({
     name: '',
-    company: '',
     phone: '',
     email: '',
     contractType: 'AMC',
-    managedBy: '',
     notes: '',
   });
+
+  useEffect(() => {
+    const onVoiceCommand = (e) => {
+      const intent = e?.detail;
+      if (!intent) return;
+      if (intent.action === 'open_create_client') {
+        handleOpenAdd();
+      } else if (intent.action === 'fill_form' && intent.fields && showModal) {
+        const f = intent.fields;
+        setForm((prev) => ({
+          ...prev,
+          ...(f.name || f.clientName ? { name: f.name || f.clientName } : {}),
+          ...(f.phone || f.clientPhone ? { phone: f.phone || f.clientPhone } : {}),
+          ...(f.email || f.clientEmail ? { email: f.email || f.clientEmail } : {}),
+          ...(f.description || f.servicesDetail ? { notes: f.description || f.servicesDetail } : {}),
+        }));
+      } else if (intent.action === 'submit_form' && showModal) {
+        clientFormRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, [showModal]);
 
   const handleOpenAdd = () => {
     setEditingClient(null);
     setForm({
       name: '',
-      company: '',
       phone: '',
       email: '',
       contractType: 'AMC',
-      managedBy: '',
       notes: '',
     });
     setShowModal(true);
@@ -55,11 +72,9 @@ export default function ClientsManager({
     setEditingClient(client);
     setForm({
       name: client.name || '',
-      company: client.company || '',
       phone: client.phone || '',
       email: client.email || '',
       contractType: client.contractType || 'AMC',
-      managedBy: client.managedBy || client.name || '',
       notes: client.notes || '',
     });
     setShowModal(true);
@@ -72,11 +87,9 @@ export default function ClientsManager({
     const record = {
       id: editingClient ? editingClient.id : `client_${Date.now()}`,
       name: form.name.trim(),
-      company: form.company.trim(),
       phone: form.phone.trim(),
       email: form.email.trim(),
       contractType: form.contractType || 'AMC',
-      managedBy: form.managedBy.trim() || form.name.trim(),
       notes: form.notes.trim(),
     };
 
@@ -84,51 +97,61 @@ export default function ClientsManager({
       ? clients.map((c) => (c.id === editingClient.id ? record : c))
       : [record, ...clients];
 
-    onUpdateClients(next);
-    setShowModal(false);
+    setIsSaving(true);
+    try {
+      const syncResult = await onUpdateClients(next);
+      if (syncResult?.success === false) {
+        onShowToast?.(
+          `Client was not saved: ${syncResult.error || 'Supabase could not sync the change.'}`,
+          'error'
+        );
+        return;
+      }
 
-    await syncClientToSupabase(record);
-    onShowToast?.(
-      editingClient
-        ? `Client "${record.name}" updated`
-        : `Client "${record.name}" added to directory`,
-      'success'
-    );
+      setShowModal(false);
+      const action = editingClient ? 'updated' : 'added to directory';
+      onShowToast?.(
+        syncResult?.localOnly
+          ? `Client "${record.name}" ${action} on this device. Supabase is not configured, so it is not synced across devices.`
+          : `Client "${record.name}" ${action}`,
+        syncResult?.localOnly ? 'warning' : 'success'
+      );
+    } catch (error) {
+      onShowToast?.(`Client was not saved: ${error.message || 'Supabase sync failed.'}`, 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDelete = async (client) => {
-    if (!window.confirm(`Delete client "${client.name}"?`)) return;
+  const handleDelete = (client) => setPendingDeleteClient(client);
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteClient || isDeleting) return;
+    const client = pendingDeleteClient;
     const next = clients.filter((c) => c.id !== client.id);
-    onUpdateClients(next);
-    await deleteClientFromSupabase(client.id);
-    onShowToast?.(`Client "${client.name}" deleted`, 'info');
-  };
 
-  const handleExportClientSnag = async (client) => {
-    const clientNameLower = (client.name || '').trim().toLowerCase();
-    const clientJobs = jobs.filter(
-      (j) =>
-        (j.clientName || '').trim().toLowerCase() === clientNameLower ||
-        (j.clientName || '').toLowerCase().includes(clientNameLower)
-    );
+    setIsDeleting(true);
+    try {
+      const syncResult = await onUpdateClients(next);
+      if (syncResult?.success === false) {
+        onShowToast?.(
+          `Client was not deleted: ${syncResult.error || 'Supabase could not sync the change.'}`,
+          'error'
+        );
+        return;
+      }
 
-    const res = await exportSnagReportToExcel(clientJobs, {
-      onlyCompleted: true,
-      managedBy: client.managedBy || client.name,
-      clientName: client.name,
-      filenamePrefix: `SnagReport_${client.name.replace(/[^a-zA-Z0-9]/g, '_')}`,
-    });
-
-    if (res?.success) {
+      setPendingDeleteClient(null);
       onShowToast?.(
-        `Exported ${res.jobCount} completed job(s) for "${client.name}" across ${res.categoryCount} category sheet(s)`,
-        'success'
+        syncResult?.localOnly
+          ? `Client "${client.name}" deleted on this device. Supabase is not configured, so it is not synced across devices.`
+          : `Client "${client.name}" deleted`,
+        syncResult?.localOnly ? 'warning' : 'info'
       );
-    } else {
-      onShowToast?.(
-        res?.reason || `No completed jobs found for client "${client.name}"`,
-        'warning'
-      );
+    } catch (error) {
+      onShowToast?.(`Client was not deleted: ${error.message || 'Supabase sync failed.'}`, 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -137,7 +160,6 @@ export default function ClientsManager({
     const q = searchQuery.toLowerCase();
     return (
       (c.name && c.name.toLowerCase().includes(q)) ||
-      (c.company && c.company.toLowerCase().includes(q)) ||
       (c.phone && c.phone.toLowerCase().includes(q)) ||
       (c.email && c.email.toLowerCase().includes(q))
     );
@@ -150,10 +172,10 @@ export default function ClientsManager({
         <div>
           <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
             <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <span>Clients & Portfolio Directory ({clients.length})</span>
+            <span>Client Directory ({clients.length})</span>
           </h3>
           <p className="text-xs text-neutral-500">
-            Manage client details (e.g., Relaam) for instant auto-fill during New Work Order creation & category-wise Snag Excel export.
+            Manage client contact details for New Work Orders and property records.
           </p>
         </div>
 
@@ -186,9 +208,7 @@ export default function ClientsManager({
           <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
             No Clients Found
           </p>
-          <p className="text-xs text-neutral-500">
-            Add your first client (e.g. Relaam) to auto-fill New Work Orders and Snag Reports.
-          </p>
+          <p className="text-xs text-neutral-500">Add a client to select it when registering flats or creating work orders.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -214,11 +234,6 @@ export default function ClientsManager({
                         {client.contractType || 'AMC'}
                       </span>
                     </div>
-                    {client.company && (
-                      <span className="text-[11px] text-neutral-500 flex items-center gap-1 mt-0.5">
-                        <Building2 className="w-3 h-3" /> {client.company}
-                      </span>
-                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
@@ -253,24 +268,12 @@ export default function ClientsManager({
                       <span className="truncate">{client.email}</span>
                     </div>
                   )}
-                  <div className="text-[11px] font-mono text-neutral-400 pt-1">
-                    Managed by: <strong className="text-neutral-700 dark:text-neutral-300">{client.managedBy || client.name}</strong>
-                  </div>
                 </div>
 
                 <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono text-neutral-500">
                     Completed Jobs: <strong className="text-emerald-600 dark:text-emerald-400">{clientCompletedCount}</strong>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleExportClientSnag(client)}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
-                    title="Auto-fill & export Snag Report Excel category-wise for this client"
-                  >
-                    <FileSpreadsheet className="w-3 h-3" />
-                    <span>Snag Excel</span>
-                  </button>
                 </div>
               </div>
             );
@@ -295,7 +298,7 @@ export default function ClientsManager({
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="p-5 space-y-3">
+            <form ref={clientFormRef} onSubmit={handleSave} className="p-5 space-y-3">
               <div>
                 <label className="block text-neutral-500 font-mono mb-1">Client Name *:</label>
                 <input
@@ -304,16 +307,6 @@ export default function ClientsManager({
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                   placeholder="e.g. Relaam"
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-neutral-500 font-mono mb-1">Company / Portfolio:</label>
-                <input
-                  type="text"
-                  value={form.company}
-                  onChange={(e) => setForm({ ...form, company: e.target.value })}
-                  placeholder="e.g. Relaam Property Management"
                   className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
                 />
               </div>
@@ -351,17 +344,6 @@ export default function ClientsManager({
                   className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
                 />
               </div>
-              <div>
-                <label className="block text-neutral-500 font-mono mb-1">Excel "Managed by" Label:</label>
-                <input
-                  type="text"
-                  value={form.managedBy}
-                  onChange={(e) => setForm({ ...form, managedBy: e.target.value })}
-                  placeholder="e.g. Relaam (defaults to Client Name)"
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
-                />
-              </div>
-
               <div className="flex justify-end gap-2 pt-3 border-t border-neutral-200 dark:border-neutral-800">
                 <button
                   type="button"
@@ -372,16 +354,31 @@ export default function ClientsManager({
                 </button>
                 <button
                   type="submit"
+                  disabled={isSaving}
                   className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>{editingClient ? 'Save Changes' : 'Add Client'}</span>
+                  <span>{isSaving ? 'Saving…' : editingClient ? 'Save Changes' : 'Add Client'}</span>
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDeleteClient)}
+        title="Delete client?"
+        message={`Delete "${pendingDeleteClient?.name || ''}" from the client directory?`}
+        confirmText={isDeleting ? 'Deleting…' : 'Delete client'}
+        cancelText="Keep client"
+        variant="danger"
+        icon="trash"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!isDeleting) setPendingDeleteClient(null);
+        }}
+      />
     </div>
   );
 }

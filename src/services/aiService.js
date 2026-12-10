@@ -7,11 +7,30 @@
  *   auto-fill, scope generation, and milestone suggestions work instantly with 0 errors!
  */
 
+import { saveAppSettingToSupabase } from './supabaseService';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5';
+
+const isRetiredGeminiModel = (model) => {
+  const id = String(model || '').trim();
+  return /^gemini-1\.5-/i.test(id)
+    || /^gemini-2\.0-/i.test(id)
+    || /^gemini-2\.5-(flash|pro)(?:-|$)/i.test(id)
+    || /^gemini-3\.5-flash$/i.test(id);
+};
+
+export const normalizeGeminiModel = (model) => {
+  const id = String(model || '').trim();
+  return !id || isRetiredGeminiModel(id) ? DEFAULT_GEMINI_MODEL : id;
+};
+
 const DEFAULT_CONFIG = {
   provider: 'gemini',
   apiKey: '',
   geminiApiKey: '',
-  geminiModel: 'gemini-2.0-flash',
+  geminiModel: DEFAULT_GEMINI_MODEL,
+  claudeModel: DEFAULT_CLAUDE_MODEL,
   model: 'gpt-4o-mini',
   temperature: 0.3,
   organization: ''
@@ -23,11 +42,20 @@ export const getOpenAIConfig = () => {
     const stored = localStorage.getItem('abc_openai_settings');
     if (stored) {
       const parsed = JSON.parse(stored);
-      return {
+      const config = sanitizeAIConfig({
         ...DEFAULT_CONFIG,
         ...parsed,
         geminiApiKey: parsed.geminiApiKey || envGeminiKey,
-      };
+        geminiModel: normalizeGeminiModel(parsed.geminiModel),
+      });
+      if (parsed.geminiModel !== config.geminiModel || parsed.claudeApiKey || parsed.anthropicApiKey) {
+        try {
+          localStorage.setItem('abc_openai_settings', JSON.stringify(config));
+        } catch (storageError) {
+          console.warn('Could not persist the Gemini model migration:', storageError);
+        }
+      }
+      return config;
     }
   } catch (e) {
     console.warn('Failed to read AI settings:', e);
@@ -35,15 +63,78 @@ export const getOpenAIConfig = () => {
   return { ...DEFAULT_CONFIG, geminiApiKey: envGeminiKey };
 };
 
+const sanitizeAIConfig = (config) => {
+  const safeConfig = { ...config };
+  delete safeConfig.claudeApiKey;
+  delete safeConfig.anthropicApiKey;
+  return safeConfig;
+};
+
 export const saveOpenAIConfig = (newConfig) => {
   try {
-    const updated = { ...getOpenAIConfig(), ...newConfig };
-    localStorage.setItem('abc_openai_settings', JSON.stringify(updated));
-    return updated;
+    const current = getOpenAIConfig();
+    const updated = {
+      ...current,
+      ...newConfig,
+      geminiModel: normalizeGeminiModel(newConfig?.geminiModel ?? current.geminiModel),
+      claudeModel: newConfig?.claudeModel ?? current.claudeModel ?? DEFAULT_CLAUDE_MODEL,
+    };
+    // Provider secrets are stored through the Electron secure-storage bridge only.
+    const safeConfig = sanitizeAIConfig(updated);
+    localStorage.setItem('abc_openai_settings', JSON.stringify(safeConfig));
+    return safeConfig;
   } catch (e) {
     console.error('Failed to save OpenAI settings:', e);
     return null;
   }
+};
+
+export const saveAIConfigToSupabase = async (newConfig) => {
+  const updated = sanitizeAIConfig(saveOpenAIConfig(newConfig) || newConfig);
+  const res = await saveAppSettingToSupabase('ai', updated);
+  return { ...res, config: updated };
+};
+
+const getElectronAI = () => typeof window !== 'undefined' ? window.electronAPI : null;
+
+export const getAnthropicSecureStatus = async () => {
+  const bridge = getElectronAI();
+  if (!bridge?.getAnthropicKeyStatus) return { available: false, configured: false };
+  try {
+    return await bridge.getAnthropicKeyStatus();
+  } catch {
+    return { available: false, configured: false };
+  }
+};
+
+export const saveAnthropicApiKey = async (apiKey) => {
+  const bridge = getElectronAI();
+  if (!bridge?.saveAnthropicApiKey) {
+    throw new Error('Claude keys can only be saved in the desktop app. Configure ANTHROPIC_API_KEY on a trusted server for the web app.');
+  }
+  return bridge.saveAnthropicApiKey(String(apiKey || '').trim());
+};
+
+export const callClaudeText = async ({ prompt, system = '', model = DEFAULT_CLAUDE_MODEL, maxTokens = 1200, imageDataUrl = null }) => {
+  const bridge = getElectronAI();
+  if (!bridge?.callAnthropic) {
+    throw new Error('Claude is unavailable in the browser build. Configure a server-side Claude proxy to use it on the web.');
+  }
+  return bridge.callAnthropic({ prompt, system, model, maxTokens, imageDataUrl });
+};
+
+export const testAnthropicConnection = async (model = DEFAULT_CLAUDE_MODEL) => {
+  const status = await getAnthropicSecureStatus();
+  if (!status.available) {
+    throw new Error('Secure Claude key storage is available in the desktop app only.');
+  }
+  if (!status.configured) throw new Error('Save a Claude API key first.');
+  return callClaudeText({
+    model,
+    system: 'You are checking an API connection. Reply exactly CONNECTED.',
+    prompt: 'Reply exactly CONNECTED.',
+    maxTokens: 16,
+  });
 };
 
 export const testOpenAIConnection = async (apiKey, model = 'gpt-4o-mini') => {
@@ -76,12 +167,24 @@ export const testOpenAIConnection = async (apiKey, model = 'gpt-4o-mini') => {
   return data?.choices?.[0]?.message?.content || 'CONNECTED';
 };
 
-export const testGeminiConnection = async (apiKey, model = 'gemini-2.0-flash') => {
+const formatGeminiApiError = (errorData, status) => {
+  const providerMessage = errorData?.error?.message || '';
+  const details = `${providerMessage} ${errorData?.error?.status || ''}`.toLowerCase();
+  if (status === 429 || /quota|rate limit|resource_exhausted|free tier/.test(details)) {
+    return 'Gemini API quota was exceeded for this project/model. In Google AI Studio > API keys, open the same project used by this key and choose Set up billing, then verify the project tier in Dashboard > Rate limits. Creating another key in the same Free-tier project keeps the same project quota.';
+  }
+  if (status === 403 && /billing|tier|free/.test(details)) {
+    return 'This Gemini API project is not enabled for the requested model or billing tier. Open the same project in Google AI Studio > API keys and complete Set up billing, then check Dashboard > Rate limits.';
+  }
+  return providerMessage || `HTTP ${status}: Failed to authenticate with Gemini API`;
+};
+
+export const testGeminiConnection = async (apiKey, model = DEFAULT_GEMINI_MODEL) => {
   if (!apiKey || !apiKey.trim()) {
     throw new Error('Gemini API Key is required to test connection');
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-2.0-flash')}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizeGeminiModel(model))}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -93,14 +196,14 @@ export const testGeminiConnection = async (apiKey, model = 'gemini-2.0-flash') =
 
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData?.error?.message || `HTTP ${response.status}: Failed to authenticate with Gemini API`);
+    throw new Error(formatGeminiApiError(errData, response.status));
   }
 
   const data = await response.json();
   return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'CONNECTED';
 };
 
-async function callGeminiJSON({ apiKey, model = 'gemini-2.0-flash', prompt, imageDataUrl = null }) {
+async function callGeminiJSON({ apiKey, model = DEFAULT_GEMINI_MODEL, prompt, imageDataUrl = null }) {
   const parts = [{ text: prompt }];
   if (imageDataUrl && String(imageDataUrl).startsWith('data:')) {
     const match = String(imageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
@@ -114,7 +217,7 @@ async function callGeminiJSON({ apiKey, model = 'gemini-2.0-flash', prompt, imag
     }
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-2.0-flash')}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizeGeminiModel(model))}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -129,13 +232,18 @@ async function callGeminiJSON({ apiKey, model = 'gemini-2.0-flash', prompt, imag
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Gemini HTTP ${response.status}`);
+    throw new Error(formatGeminiApiError(err, response.status));
   }
 
   const data = await response.json();
   const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
   return JSON.parse(rawText);
 }
+
+const callClaudeJSON = async ({ model = DEFAULT_CLAUDE_MODEL, prompt, system = '', imageDataUrl = null }) => {
+  const rawText = await callClaudeText({ model, prompt, system, maxTokens: 1800, imageDataUrl });
+  return JSON.parse(String(rawText || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+};
 
 /**
  * Smart Local Heuristic Parser (Offline Fallback)
@@ -279,8 +387,8 @@ const fallbackHeuristicParser = (rawText, sitesList = [], techList = []) => {
 export const parseWorkOrderWithAI = async (rawText, sitesList = [], techList = []) => {
   const config = getOpenAIConfig();
 
-  // If no OpenAI API key is configured, instantly use the smart local heuristic parser
-  if (!config.apiKey || !config.apiKey.trim()) {
+  // Without a selected provider key, use the local parser.
+  if (config.provider !== 'claude' && !(config.apiKey || '').trim()) {
     return fallbackHeuristicParser(rawText, sitesList, techList);
   }
 
@@ -308,6 +416,11 @@ Available Buildings in System:
 ${sitesList.map(s => `${s.name} (${s.code || s.buildingId || s.id}) - Client: ${s.client || 'Client'}`).join('\n')}
 
 Output ONLY valid JSON. No markdown ticks, no commentary.`;
+
+    if (config.provider === 'claude') {
+      const parsed = await callClaudeJSON({ model: config.claudeModel, system: systemPrompt, prompt: rawText });
+      return { ...fallbackHeuristicParser(rawText, sitesList, techList), ...parsed };
+    }
 
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
@@ -365,6 +478,20 @@ export const generateScopeWithAI = async (title, category, subCategory, building
 - Execute 2-hour continuous pressure/leak test under full operational load.
 - Ensure zero drop in telemetry, clear work area of debris, and secure physical/digital sign-off from site supervisor.`;
 
+  if (config.provider === 'claude') {
+    try {
+      return await callClaudeText({
+        model: config.claudeModel,
+        system: 'You are a senior facility engineer drafting professional, bulleted, 4-stage scopes of work for high-rise commercial and residential properties in Abu Dhabi / Dubai.',
+        prompt: `Generate a professional 4-stage engineering scope of work for:\nTitle: ${title}\nCategory: ${category}\nSub-Category: ${subCategory}\nProperty: ${building}\nUnit: ${flat}`,
+        maxTokens: 1200,
+      }) || fallbackScope;
+    } catch (e) {
+      console.warn('Claude scope generation error:', e);
+      return fallbackScope;
+    }
+  }
+
   if (!config.apiKey || !config.apiKey.trim()) {
     return fallbackScope;
   }
@@ -420,6 +547,28 @@ export const generateMilestonesWithAI = async (title, category, subCategory) => 
     { id: `m-${Date.now()}-5`, label: 'Client Sign-off & Completion Certificate', completed: false }
   ];
 
+  if (config.provider === 'claude') {
+    try {
+      const parsed = await callClaudeJSON({
+        model: config.claudeModel,
+        system: 'Return JSON with a "milestones" array containing 4-5 concise checkpoint objects with a "label" string.',
+        prompt: `Suggest technical milestone checklist for: ${title} (${category} - ${subCategory})`,
+      });
+      const items = parsed.milestones || parsed.checkpoints || parsed.items || [];
+      if (Array.isArray(items) && items.length) {
+        return items.map((item, idx) => ({
+          id: `m-${Date.now()}-${idx}`,
+          label: typeof item === 'string' ? item : (item.label || item.title || 'Milestone Checkpoint'),
+          completed: idx === 0,
+          completedAt: idx === 0 ? new Date().toISOString().replace('T', ' ').substring(0, 16) : undefined,
+        }));
+      }
+    } catch (e) {
+      console.warn('Claude milestone generation error:', e);
+    }
+    return fallbackMilestones;
+  }
+
   if (!config.apiKey || !config.apiKey.trim()) {
     return fallbackMilestones;
   }
@@ -470,6 +619,7 @@ export const generateMilestonesWithAI = async (title, category, subCategory) => 
 const CATEGORY_RULES = [
   { keywords: ['lift', 'elevator', 'escalator'], category: 'Lift & Elevator', equipment: 'Passenger / Service Lift' },
   { keywords: ['fire', 'smoke', 'alarm', 'sprinkler'], category: 'Fire & Safety', equipment: 'Fire Alarm / Sprinkler' },
+  { keywords: ['fan', 'ventilation', 'exhaust'], category: 'HVAC & Cooling', equipment: 'Ventilation Fan' },
   { keywords: ['ac', 'a/c', 'hvac', 'chiller', 'cool', 'fcu', 'thermostat'], category: 'HVAC & Cooling', equipment: 'Split AC / FCU' },
   { keywords: ['water', 'leak', 'pipe', 'plumb', 'toilet', 'tap', 'mixer', 'drain', 'heater'], category: 'Plumbing & Water', equipment: 'Plumbing Pipe / Fixture' },
   { keywords: ['light', 'lamp', 'bulb', 'tube'], category: 'Electrical & Lighting', equipment: 'Light' },
@@ -485,75 +635,91 @@ export const detectCategoryRule = (text = '') => {
 };
 
 /**
- * Analyze a snag/closure photo using Gemini Vision or OpenAI Vision,
- * with a compact table-driven fallback when no API key is configured.
+ * Analyze a snag/closure photo using Gemini Vision, OpenAI Vision, or Claude Vision.
+ * Provider and incomplete-response errors are surfaced so an image is never reported
+ * as successfully analyzed from a generic local fallback.
  */
-export const analyzeSnagPhotoWithAI = async (imageDataUrl, mode = 'takeover', contextHint = '') => {
+export const analyzeSnagPhotoWithAI = async (imageDataUrl, mode = 'takeover', contextHint = '', complaintCatalog = []) => {
   const config = getOpenAIConfig();
+  if (!imageDataUrl) throw new Error('Choose a photo before starting AI detection.');
 
-  const fallbackFromHint = () => {
-    const matched = detectCategoryRule(contextHint);
+  const normalizeVisionResult = (source, parsed = {}) => {
+    const category = String(parsed.category || parsed.categoryName || parsed.complaintCategory || '').trim();
+    const equipmentName = String(parsed.equipmentName || parsed.subcategory || parsed.problem || '').trim();
+    if (!category || !equipmentName) {
+      throw new Error('The photo model did not return both a category and subcategory. Try another photo or fill them manually.');
+    }
+    const estimatedRate = Number(parsed.estimatedRate ?? parsed.unitRate ?? 0);
     return {
-      source: 'local-fallback',
-      category: matched.category,
-      equipmentName: matched.equipment,
-      snagDescription: mode === 'handover'
-        ? 'Rectification completed and inspected; area restored to handover standard.'
-        : 'Visible defect / snag detected on inspection; requires rectification.',
-      priority: 'Normal',
-      estimatedRate: 150,
-      remarks: mode === 'handover'
-        ? 'Verified closure photo; work completed.'
-        : 'Captured during takeover inspection.'
+      source,
+      category,
+      equipmentName,
+      snagDescription: String(parsed.snagDescription || parsed.description || '').trim(),
+      priority: parsed.priority || 'Normal',
+      estimatedRate: Number.isFinite(estimatedRate) && estimatedRate > 0 ? estimatedRate : 0,
+      status: parsed.status || '',
+      remarks: String(parsed.remarks || '').trim(),
     };
   };
 
-  if (!imageDataUrl) {
-    return fallbackFromHint();
-  }
-
   const useGemini =
     (config.provider === 'gemini' && config.geminiApiKey?.trim()) ||
-    (!config.apiKey?.trim() && config.geminiApiKey?.trim());
+    (!config.apiKey?.trim() && config.provider !== 'claude' && config.geminiApiKey?.trim());
 
+  const catalogRows = Array.isArray(complaintCatalog)
+    ? complaintCatalog.filter((category) => category?.name)
+    : [];
+  const catalogInstructions = catalogRows.length
+    ? `Use the active complaint catalog below. Return the exact catalog category name. For equipmentName, return an exact matching problem name when one fits; otherwise return a concise new problem name for the searchable catalog field.\n${catalogRows.map((category) => `- ${category.name}: ${(category.problems || []).map((problem) => problem.name).filter(Boolean).join(', ') || 'no saved problems'}`).join('\n')}`
+    : 'Use the standard facilities complaint categories and identify a concise equipment/problem name.';
+
+  const imageInstruction = `Analyze the attached image itself as a new, independent photo. Do not reuse any earlier photo's diagnosis or assume the previous category/problem. Use the visible defect to identify the category and subcategory. ${contextHint ? `Additional user context: ${contextHint}. Treat this only as context; the image is the primary evidence.` : ''}`;
   const prompt = mode === 'handover'
-    ? `You are a Facilities Management Handover QA Inspector. Analyze this closure/rectification photo${contextHint ? ` (context: ${contextHint})` : ''} and return JSON with:
-      - "category": one of ["HVAC & Cooling","Plumbing & Water","Electrical & Lighting","Civil & Painting","Carpentry & Doors","Lift & Elevator","Fire & Safety","General Maintenance"]
-      - "equipmentName": concise equipment/asset name
+    ? `You are a Facilities Management Handover QA Inspector. ${imageInstruction} Return JSON with:
+      - "category": selected from the active complaint catalog
+      - "equipmentName": the specific subcategory/problem/equipment visible
       - "snagDescription": concise description of the completed rectification visible in the photo
       - "status": "Closed" or "In Progress"
       - "remarks": concise coordinator/manager closure remark
+      ${catalogInstructions}
       Output only valid JSON.`
-    : `You are a Facilities Management Takeover Snag Inspector. Analyze this site defect photo${contextHint ? ` (context: ${contextHint})` : ''} and return JSON with:
-      - "category": one of ["HVAC & Cooling","Plumbing & Water","Electrical & Lighting","Civil & Painting","Carpentry & Doors","Lift & Elevator","Fire & Safety","General Maintenance"]
-      - "equipmentName": concise equipment/asset name
+    : `You are a Facilities Management Takeover Snag Inspector. ${imageInstruction} Return JSON with:
+      - "category": selected from the active complaint catalog
+      - "equipmentName": the specific subcategory/problem/equipment visible
       - "snagDescription": clear, professional snag description & required rectification
       - "priority": one of ["Normal","Urgent","Emergency"]
       - "estimatedRate": realistic numeric AED cost estimate (number only)
       - "remarks": brief inspector note
+      ${catalogInstructions}
       Output only valid JSON.`;
 
   if (useGemini) {
     try {
       const parsed = await callGeminiJSON({
         apiKey: config.geminiApiKey,
-        model: config.geminiModel || 'gemini-2.0-flash',
+        model: normalizeGeminiModel(config.geminiModel),
         prompt,
         imageDataUrl
       });
-      return {
-        source: 'gemini-vision',
-        ...fallbackFromHint(),
-        ...parsed
-      };
+      return normalizeVisionResult('gemini-vision', parsed);
     } catch (err) {
-      console.warn('Gemini Vision error, falling back:', err);
-      if (!config.apiKey?.trim()) return fallbackFromHint();
+      console.warn('Gemini Vision error:', err);
+      if (!config.apiKey?.trim()) throw err;
+    }
+  }
+
+  if (config.provider === 'claude') {
+    try {
+      const parsed = await callClaudeJSON({ model: config.claudeModel, prompt, imageDataUrl });
+      return normalizeVisionResult('claude-vision', parsed);
+    } catch (err) {
+      console.warn('Claude Vision error:', err);
+      throw err;
     }
   }
 
   if (!config.apiKey || !config.apiKey.trim()) {
-    return fallbackFromHint();
+    throw new Error('Photo AI is not connected. Add a Gemini, OpenAI, or Claude API key in Settings to analyze images.');
   }
 
   try {
@@ -570,7 +736,7 @@ export const analyzeSnagPhotoWithAI = async (imageDataUrl, mode = 'takeover', co
             role: 'user',
             content: [
               { type: 'text', text: prompt },
-              { type: 'image_url', image_url: { url: imageDataUrl, detail: 'low' } }
+              { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } }
             ]
           }
         ],
@@ -580,17 +746,16 @@ export const analyzeSnagPhotoWithAI = async (imageDataUrl, mode = 'takeover', co
       })
     });
 
-    if (!response.ok) return fallbackFromHint();
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData?.error?.message || `OpenAI photo analysis failed (HTTP ${response.status}).`);
+    }
     const data = await response.json();
     const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
-    return {
-      source: 'openai-vision',
-      ...fallbackFromHint(),
-      ...parsed
-    };
+    return normalizeVisionResult('openai-vision', parsed);
   } catch (err) {
-    console.warn('analyzeSnagPhotoWithAI error, using fallback:', err);
-    return fallbackFromHint();
+    console.warn('OpenAI Vision error:', err);
+    throw err;
   }
 };
 
@@ -696,24 +861,69 @@ export const parseVoiceSnagWithAI = async ({ transcript = '', audioBlob = null, 
     if (!detectedTargetDate && /\btarget\b[\s\S]*\btomorrow\b/i.test(text)) {
       detectedTargetDate = formatOffsetDate(1);
     }
+    if (!detectedTargetDate) {
+      const dayWords = {
+        a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5,
+        six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11,
+        twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+        seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+        'twenty-one': 21, 'twenty-two': 22, 'twenty-three': 23, 'twenty-four': 24,
+        'twenty-five': 25, 'twenty-six': 26, 'twenty-seven': 27, 'twenty-eight': 28,
+        'twenty-nine': 29, thirty: 30,
+      };
+      const withinDaysMatch = text.match(/\bwithin\s+(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:-one|-two|-three|-four|-five|-six|-seven|-eight|-nine)?|thirty)\s+days?\b/i);
+      const dayCount = withinDaysMatch
+        ? Number(withinDaysMatch[1]) || dayWords[withinDaysMatch[1].toLowerCase()]
+        : 0;
+      if (dayCount > 0) {
+        const deadline = new Date();
+        deadline.setDate(deadline.getDate() + dayCount);
+        detectedTargetDate = deadline.toLocaleDateString('en-GB');
+      }
+    }
 
-    const explicitCategory = extractColumnValue('category');
+    const explicitCategoryRaw = extractColumnValue('category');
+    // If user said "category AC mechanic calling not working 5th floor", separate the category from the complaint phrase
+    let explicitCategory = explicitCategoryRaw;
+    let remainderAfterCategory = '';
+    if (explicitCategoryRaw) {
+      const catSplit = explicitCategoryRaw.match(
+        /^([a-zA-Z0-9\s&\/\-]{2,28}?)\s+((?:is\s+)?(?:not\s+working|not\s+cooling|not\s+opening|leak(?:ing|age)?|broken|damaged|fault(?:y)?|issue|problem|trip(?:ping)?|blocked|jammed|noisy|noise|calling|stuck|overflow|cracked|loose|burnt|dead|off)[\s\S]*)$/i
+      );
+      if (catSplit) {
+        explicitCategory = catSplit[1].trim();
+        remainderAfterCategory = catSplit[2].trim();
+      } else {
+        // Also strip trailing floor/number tokens if category grabbed them
+        explicitCategory = explicitCategoryRaw
+          .replace(/\b\d+(?:st|nd|rd|th)\s*$/i, '')
+          .trim();
+      }
+    }
     const explicitEquipment = extractColumnValue('equipment|equipment name|asset|asset id');
     const explicitComplaint = extractColumnValue('complaint|description|snag description|snag|issue');
     const explicitRemarks = extractColumnValue('remarks|remark|note|notes');
     const explicitLocation = extractColumnValue('location');
     const explicitFloor = extractColumnValue('floor|level');
-    const explicitFlat = extractColumnValue('flat|unit|area|flat area|common area');
+    const explicitFlat = extractColumnValue('flat(?:\s+(?:number|no\.?))?|unit|area|flat area|common area')
+      .replace(/[.,;]+$/g, '');
     const explicitResponsible = extractColumnValue('responsibility|responsible party|responsible|assigned to|technician|engineer');
 
-    const flatMatch = text.match(/\b(?:flat|unit|apt|apartment|room|villa|office)\s*(?:as|is|#|:|-)?\s*([a-zA-Z0-9\-]+)/i);
+    const flatMatch = text.match(/\b(?:flat|unit|apt|apartment|room|villa|office)\s*(?:number|no\.?)?\s*(?:as|is|#|:|-)?\s*([a-zA-Z0-9\-]+)/i);
     const areaMatch = lower.match(/\b(common area|lobby|corridor|hallway|parking|basement|staircase|reception|kitchen|bathroom|toilet|washroom|balcony|roof)\b/i);
-    const floorMatch = text.match(/\b(ground|mezzanine|roof|basement|\d+(?:st|nd|rd|th))\s+floor\b/i)
+    const floorWordMap = {
+      first: '1', second: '2', third: '3', fourth: '4', fifth: '5',
+      sixth: '6', seventh: '7', eighth: '8', ninth: '9', tenth: '10',
+      eleventh: '11', twelfth: '12',
+    };
+    const floorMatch = text.match(/\b(ground|mezzanine|roof|basement|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\d+(?:st|nd|rd|th)?)\s+floor\b/i)
       || text.match(/\b(?:floor|level)\s*(?:as|is|#|:|-)?\s*(\d+|G|M|B\d*|P\d*)\b/i);
     const qtyMatch = text.match(/\b(?:qty|quantity)\s*(?:as|is|:|-)?\s*(\d+)\b/i)
       || text.match(/\b(\d+)\s*(?:nos?|pcs?|pieces?|units?|jobs?|meters?|m2)\b/i);
     const rateMatch = text.match(/(?:aed|cost|rate|price|amount)\s*(?:as|is|:|-)?\s*(\d+(?:\.\d+)?)/i)
       || text.match(/\b(\d+(?:\.\d+)?)\s*(?:aed|dirhams?|dhs?)\b/i);
+    const clusterMatch = text.match(/\bcluster\s+([a-zA-Z0-9\-]+)\b/i);
+    const buildingMatch = text.match(/\b(?:building|tower|block|wing)\s+([a-zA-Z0-9\-]+)\b/i);
     const locMatch = text.match(/\b((?:tower|building|block|wing|cluster)\s+[a-zA-Z0-9\-]+)\b/i);
     const respMatch = text.match(/(?:assign(?:ed)?\s+to|responsibilit(?:y|ies)|responsible(?:\s+party)?|technician|engineer|by)\s*(?:as|is|:|-)?\s*([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/i);
 
@@ -741,19 +951,52 @@ export const parseVoiceSnagWithAI = async ({ transcript = '', audioBlob = null, 
       explicitFlat || explicitResponsible || rateMatch || qtyMatch
     );
 
+    const normalizeFloorValue = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      const wordMatch = s.toLowerCase().match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\b/);
+      if (wordMatch && floorWordMap[wordMatch[1]]) {
+        return floorWordMap[wordMatch[1]];
+      }
+      const numMatch = s.match(/\b(\d+)(?:st|nd|rd|th)?\b/i);
+      if (numMatch && /floor|level|\d+(?:st|nd|rd|th)?/i.test(s)) {
+        return numMatch[1];
+      }
+      if (/^\d+(?:st|nd|rd|th)$/i.test(s)) {
+        return s.replace(/(?:st|nd|rd|th)$/i, '');
+      }
+      return s
+        .replace(/\bfloor\b/gi, '')
+        .replace(/(\d+)(?:st|nd|rd|th)\b/gi, '$1')
+        .trim();
+    };
+
     const stripNaturalFiller = (raw) => {
       const cleaned = raw
-        .replace(/^(?:i\s+found|i\s+saw|i\s+noticed|there\s+is(?:\s+a)?|we\s+have(?:\s+a)?|please\s+check)\s+/i, '')
+        .replace(/^(?:hi|hello|hey|okay|ok|sir|madam)[,\s]+/i, '')
+        .replace(/^(?:i\s+found(?:\s+a|\s+an|\s+my|\s+the)?|i\s+saw(?:\s+a|\s+an|\s+my|\s+the)?|i\s+noticed(?:\s+a|\s+an|\s+my|\s+the)?|there\s+is(?:\s+a|\s+an)?|we\s+have(?:\s+a|\s+an)?|please\s+check)\s+/i, '')
+        .replace(/\b(?:in|at)?\s*(?:cluster|building|tower|block|wing)\s+[a-zA-Z0-9\-]+\b/gi, '')
         .replace(/^(?:today|yesterday|tomorrow)\s+/i, '')
-        .replace(/\s+\b(?:today|yesterday)\b$/i, '')
+        .replace(/\b(?:on|at|in)?\s*(?:ground|mezzanine|roof|basement|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\d+(?:st|nd|rd|th)?)\s+floor\b/gi, '')
+        .replace(/\b(?:on|at|in)?\s*(?:floor|level)\s*(?:as|is|#|:|-)?\s*(?:\d+|G|M|B\d*|P\d*)\b/gi, '')
+        .replace(/\b(?:in|at)?\s*(?:flat|unit|apt|apartment|room|villa|office)\s*(?:number|no\.?)?\s*(?:as|is|#|:|-)?\s*[a-zA-Z0-9\-]+\b/gi, '')
+        .replace(/\b(?:solve|complete|fix|rectify|resolve)\s+within\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:-one|-two|-three|-four|-five|-six|-seven|-eight|-nine)?|thirty)\s+days?\b/gi, '')
+        .replace(/\s+\b(?:today|yesterday|tomorrow|on|at|in)\b$/i, '')
+        .replace(/\s+([,.;])/g, '$1')
+        .replace(/[,;]{2,}/g, ',')
+        .replace(/^[,.;\s]+|[,.;\s]+$/g, '')
+        .replace(/\s{2,}/g, ' ')
         .trim();
       if (!cleaned) return raw.trim();
       return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
     };
 
+    const issueSignal = /\b(?:not working|not cooling|not opening|leak(?:ing|age)?|broken|damaged|faulty|issue|problem|trip(?:ping)?|blocked|jammed|noisy|noise|stuck|overflow|cracked|loose|burnt|dead|off)\b/i.test(text);
     const cleanDescription = explicitComplaint
-      ? explicitComplaint
-      : (action === 'add' && !hasExplicitField ? stripNaturalFiller(text) : '');
+      ? stripNaturalFiller(explicitComplaint)
+      : remainderAfterCategory
+        ? stripNaturalFiller(remainderAfterCategory)
+        : (action === 'add' && (!hasExplicitField || issueSignal) ? stripNaturalFiller(text) : '');
 
     return {
       source: 'local-fallback',
@@ -772,8 +1015,13 @@ export const parseVoiceSnagWithAI = async ({ transcript = '', audioBlob = null, 
       unit: action === 'add' ? 'Job' : '',
       priority: action === 'add' ? priority : (/\b(emergency|urgent|normal)\b/i.test(text) ? priority : ''),
       unitRate: rateMatch ? Number(rateMatch[1]) : (action === 'add' ? 0 : null),
-      floor: explicitFloor || (floorMatch ? (floorMatch[1].toLowerCase().includes('floor') ? floorMatch[1] : `Floor ${floorMatch[1]}`) : ''),
-      location: explicitLocation || (locMatch ? locMatch[1] : ''),
+      floor: normalizeFloorValue(explicitFloor || (floorMatch ? floorMatch[1] : '')),
+      location: explicitLocation || [
+        clusterMatch ? 'Cluster ' + clusterMatch[1] : '',
+        buildingMatch ? 'Building ' + buildingMatch[1] : '',
+      ].filter(Boolean).join(', ') || (locMatch ? locMatch[1] : ''),
+      clusterName: clusterMatch ? clusterMatch[1] : '',
+      buildingName: buildingMatch ? buildingMatch[1] : '',
       flatArea: explicitFlat || (flatMatch ? `Flat ${flatMatch[1]}` : (areaMatch ? formatCap(areaMatch[1]) : '')),
       status: action === 'add' ? status : (/\b(close|closed|done|progress|open)\b/i.test(text) ? status : ''),
       responsibleParty: explicitResponsible || (respMatch ? respMatch[1].trim() : ''),
@@ -797,10 +1045,11 @@ export const parseVoiceSnagWithAI = async ({ transcript = '', audioBlob = null, 
 
   const useGemini =
     (config.provider === 'gemini' && config.geminiApiKey?.trim()) ||
-    (!config.apiKey?.trim() && config.geminiApiKey?.trim());
+    (!config.apiKey?.trim() && config.provider !== 'claude' && config.geminiApiKey?.trim());
 
   const todayStr = new Date().toLocaleDateString('en-GB');
   const voicePrompt = `Extract structured facilities ${mode} snag fields from this voice transcript: "${finalTranscript}".
+IMPORTANT: The transcript may be in ANY language (English, Arabic, Hindi, Malayalam, Tamil, Urdu, Tagalog, French, etc., or mixed). Automatically detect the language, understand the meaning, and output all extracted fields in clean, professional English.
 Today's date is ${todayStr} (DD/MM/YYYY).
 Return a JSON object with:
 - action: "add" | "edit" | "delete" (use "edit" if user says edit/update/replace/change, "delete" if delete/remove sn X, else "add")
@@ -808,16 +1057,18 @@ Return a JSON object with:
 - replaceFrom: string if user says replace/edit X to Y, else ""
 - replaceTo: string if user says replace/edit X to Y, else ""
 - snagDate: string (if user says "today", use "${todayStr}"; if "yesterday"/"tomorrow", compute DD/MM/YYYY; if spoken like "8 12 2026" -> "8/12/2026"; else "")
-- targetDate: string
+- targetDate: string (if the user says "within N days", calculate the date N days from today in DD/MM/YYYY)
+- clusterName: string (cluster name or code when spoken)
+- buildingName: string (building, tower, block, or wing name/code when spoken)
 - closureDate: string
 - category: string (auto-detect from context e.g. "light is not working" -> "Electrical & Lighting", or preserve explicitly spoken category such as "Lift", "HVAC")
 - equipmentName: string (auto-detect concise asset/equipment name e.g. "light is not working" -> "Light")
-- snagDescription: string (clean professional complaint e.g. "i found today light is not working" -> "Light is not working"; leave "" for edit/delete commands or when only columns like date/category/responsibility were spoken without a complaint)
+- snagDescription: string (clean concise complaint ONLY, without repeating floor, flat, location, or date tokens — e.g. "Water leakage 10th Floor" -> "Water leakage", "date today category AC not cooling 5th floor flat 502" -> "AC not cooling"; leave "" for edit/delete commands or when only columns like date/category/responsibility were spoken without any issue/complaint)
 - qty: number or null
 - unit: string
 - priority: "Normal" | "Urgent" | "Emergency" | ""
 - unitRate: number or null
-- floor: string
+- floor: string (extract floor number/code ONLY whenever a floor is spoken — e.g. "5th floor" -> "5", "10th Floor" -> "10", "Ground floor" -> "Ground"; preserve leading zeroes such as "01")
 - location: string
 - flatArea: string
 - status: "Open" | "In Progress" | "Closed" | ""
@@ -829,12 +1080,33 @@ Output valid JSON only.`;
     try {
       const parsed = await callGeminiJSON({
         apiKey: config.geminiApiKey,
-        model: config.geminiModel || 'gemini-2.0-flash',
+        model: normalizeGeminiModel(config.geminiModel),
         prompt: voicePrompt
       });
       const cleanParsed = Object.fromEntries(
         Object.entries(parsed).filter(([, v]) => v !== '' && v !== null && v !== undefined)
       );
+      if (!cleanParsed.floor && fallback.floor) {
+        cleanParsed.floor = fallback.floor;
+      }
+      if (!cleanParsed.snagDescription && fallback.snagDescription) {
+        cleanParsed.snagDescription = fallback.snagDescription;
+      }
+      if (!cleanParsed.clusterName && fallback.clusterName) cleanParsed.clusterName = fallback.clusterName;
+      if (!cleanParsed.buildingName && fallback.buildingName) cleanParsed.buildingName = fallback.buildingName;
+      if (fallback.targetDate) cleanParsed.targetDate = fallback.targetDate;
+      if (cleanParsed.floor) {
+        const m = String(cleanParsed.floor).match(/\b(\d+)(?:st|nd|rd|th)?\b/i);
+        if (m && /floor|level|\d+(?:st|nd|rd|th)/i.test(String(cleanParsed.floor))) {
+          cleanParsed.floor = m[1];
+        }
+      }
+      if (cleanParsed.snagDescription && fallback.snagDescription && /\bfloor\b/i.test(cleanParsed.snagDescription)) {
+        cleanParsed.snagDescription = cleanParsed.snagDescription
+          .replace(/\b(?:on|at|in)?\s*(?:ground|mezzanine|roof|basement|\d+(?:st|nd|rd|th))\s+floor\b/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+      }
       return {
         source: 'gemini-voice',
         transcript: finalTranscript,
@@ -843,6 +1115,18 @@ Output valid JSON only.`;
     } catch (err) {
       console.warn('Gemini Voice parse error, falling back:', err);
       if (!config.apiKey?.trim()) return fallback;
+    }
+  }
+
+  if (config.provider === 'claude') {
+    try {
+      const parsed = await callClaudeJSON({ model: config.claudeModel, prompt: voicePrompt });
+      const cleanParsed = Object.fromEntries(
+        Object.entries(parsed).filter(([, value]) => value !== '' && value !== null && value !== undefined)
+      );
+      return { ...fallback, source: 'claude-voice', transcript: finalTranscript, ...cleanParsed };
+    } catch (err) {
+      console.warn('Claude Voice parse error, falling back:', err);
     }
   }
 
@@ -862,13 +1146,13 @@ Output valid JSON only.`;
         messages: [
           {
             role: 'system',
-            content: `Extract structured facilities ${mode} snag fields from the voice transcript. Return JSON with:
+            content: `Extract structured facilities ${mode} snag fields from the voice transcript. The transcript may be in ANY language (English, Arabic, Hindi, Malayalam, Tamil, Urdu, Tagalog, etc., or mixed) — automatically detect the language and output all fields in clean English. Return JSON with:
             action ("add"|"edit"|"delete" - use "edit" if user says edit/update sn X, "delete" if delete/remove sn X, else "add"),
             targetSn (integer S.N number if editing/deleting a row, else null),
-            snagDate, targetDate, closureDate,
+            snagDate, targetDate (calculate DD/MM/YYYY for "within N days"), closureDate, clusterName, buildingName,
             category (one of "HVAC & Cooling","Plumbing & Water","Electrical & Lighting","Civil & Painting","Carpentry & Doors","Lift & Elevator","Fire & Safety","General Maintenance"),
-            equipmentName, snagDescription, qty (number), unit, priority ("Normal"|"Urgent"|"Emergency"),
-            unitRate (number), floor, location, flatArea, status ("Open"|"In Progress"|"Closed"), responsibleParty, remarks.
+            equipmentName, snagDescription (concise issue ONLY without floor/flat/date), qty (number), unit, priority ("Normal"|"Urgent"|"Emergency"),
+            unitRate (number), floor (string; preserve leading zeroes like "01"), location, flatArea, status ("Open"|"In Progress"|"Closed"), responsibleParty, remarks.
             Output valid JSON only.`
           },
           { role: 'user', content: finalTranscript }
@@ -884,6 +1168,27 @@ Output valid JSON only.`;
     const cleanParsed = Object.fromEntries(
       Object.entries(parsed).filter(([, v]) => v !== '' && v !== null && v !== undefined)
     );
+    if (!cleanParsed.floor && fallback.floor) {
+      cleanParsed.floor = fallback.floor;
+    }
+    if (!cleanParsed.snagDescription && fallback.snagDescription) {
+      cleanParsed.snagDescription = fallback.snagDescription;
+    }
+    if (!cleanParsed.clusterName && fallback.clusterName) cleanParsed.clusterName = fallback.clusterName;
+    if (!cleanParsed.buildingName && fallback.buildingName) cleanParsed.buildingName = fallback.buildingName;
+    if (fallback.targetDate) cleanParsed.targetDate = fallback.targetDate;
+    if (cleanParsed.floor) {
+      const m = String(cleanParsed.floor).match(/\b(\d+)(?:st|nd|rd|th)?\b/i);
+      if (m && /floor|level|\d+(?:st|nd|rd|th)/i.test(String(cleanParsed.floor))) {
+        cleanParsed.floor = m[1];
+      }
+    }
+    if (cleanParsed.snagDescription && /\bfloor\b/i.test(cleanParsed.snagDescription)) {
+      cleanParsed.snagDescription = cleanParsed.snagDescription
+        .replace(/\b(?:on|at|in)?\s*(?:ground|mezzanine|roof|basement|\d+(?:st|nd|rd|th))\s+floor\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    }
     return {
       source: 'openai-voice',
       transcript: finalTranscript,
@@ -913,7 +1218,7 @@ export const parseWorkOrderNotificationWithAI = async (rawText, availableCategor
 
   const useGemini =
     (config.provider === 'gemini' && config.geminiApiKey?.trim()) ||
-    (!config.apiKey?.trim() && config.geminiApiKey?.trim());
+    (!config.apiKey?.trim() && config.provider !== 'claude' && config.geminiApiKey?.trim());
 
   const prompt = `Analyze this pasted Facilities Work Order notification and return JSON for the Complaint & Dispatch form:
 "${text}"
@@ -936,7 +1241,7 @@ Output valid JSON only.`;
       const parsed = await Promise.race([
         callGeminiJSON({
           apiKey: config.geminiApiKey,
-          model: config.geminiModel || 'gemini-2.0-flash',
+          model: normalizeGeminiModel(config.geminiModel),
           prompt,
         }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('AI timeout')), 2500)),
@@ -944,6 +1249,15 @@ Output valid JSON only.`;
       return { source: 'gemini', ...fallback, ...parsed };
     } catch (e) {
       console.warn('parseWorkOrderNotificationWithAI Gemini fallback:', e?.message || e);
+    }
+  }
+
+  if (config.provider === 'claude') {
+    try {
+      const parsed = await callClaudeJSON({ model: config.claudeModel, prompt });
+      return { source: 'claude', ...fallback, ...parsed };
+    } catch (e) {
+      console.warn('parseWorkOrderNotificationWithAI Claude fallback:', e?.message || e);
     }
   }
 
@@ -976,4 +1290,210 @@ Output valid JSON only.`;
   }
 
   return fallback;
+};
+
+/**
+ * Parse a global voice assistant command ("open facilities", "create new work order", "open clients", etc.)
+ * using fast local command matching + Gemini / OpenAI natural-language intent fallback.
+ */
+const parseVoiceWorkOrderText = (rawText) => {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  const clusterMatch = text.match(/\bcluster\s+(.+?)(?=\s*,?\s*(?:building|tower|block)\b)/i);
+  const buildingMatch = text.match(/\b(?:building|tower|block)\s+(?:number\s+|no\.?\s*|#\s*)?([a-z0-9][a-z0-9/-]*)/i);
+  const flatMatch = text.match(/\b(?:flat|unit|apartment|apt)\s*(?:number\s+|no\.?\s*|#\s*)?([a-z0-9][a-z0-9/-]*)/i);
+  const floorMatch = text.match(/\b(?:floor|level)\s*(?:number\s+|no\.?\s*|#\s*)?(\d{1,3}|ground|mezzanine|basement)\b/i)
+    || text.match(/\b(\d{1,3})(?:st|nd|rd|th)?\s+floor\b/i);
+
+  const dayWords = {
+    one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+    seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+    thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
+    eighteen: 18, nineteen: 19, twenty: 20, thirty: 30,
+  };
+  const deadlineMatch = text.match(/\b(?:within|in|by)\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty)\s+days?\b/i);
+  const resolutionDays = deadlineMatch
+    ? Number(deadlineMatch[1]) || dayWords[deadlineMatch[1].toLowerCase()]
+    : null;
+
+  const clusterIndex = text.search(/\bcluster\b/i);
+  const detailsText = clusterIndex >= 0 ? text.slice(0, clusterIndex) : text;
+  const servicesDetail = detailsText
+    .replace(/\b(?:in|at)\s*$/i, '')
+    .replace(/^\s*(?:i|we)\s+(?:found|noticed|reported|have|see|saw)\s+/i, '')
+    .replace(/^\s*(?:my|our|the)\s+/i, '')
+    .replace(/[\s,.;]+$/g, '')
+    .trim();
+
+  if (!clusterMatch || !buildingMatch || !flatMatch || !servicesDetail) return null;
+
+  const floor = floorMatch?.[1] || '';
+  return {
+    servicesDetail,
+    problemName: servicesDetail,
+    clusterName: clusterMatch[1].trim().replace(/[\s,.;]+$/g, ''),
+    buildingName: buildingMatch[1].trim(),
+    flatNumber: flatMatch[1].trim(),
+    ...(floor ? { floor } : {}),
+    ...(resolutionDays ? {
+      resolutionDays,
+      priority: resolutionDays <= 3 ? 'Urgent' : 'Normal',
+    } : {}),
+  };
+};
+
+export const parseGlobalVoiceCommandWithAI = async (rawTranscript, context = {}) => {
+  const text = String(rawTranscript || '').trim();
+  if (!text) {
+    return { action: 'unknown', reply: 'Please say a command, such as "Open Facilities" or "New Work Order".' };
+  }
+
+  const normalizeFields = (fields) => {
+    if (!fields || typeof fields !== 'object') return undefined;
+    const f = { ...fields };
+    if (f.phone && !f.clientPhone) f.clientPhone = f.phone;
+    if (f.email && !f.clientEmail) f.clientEmail = f.email;
+    if (f.clientName && !f.name) f.name = f.clientName;
+    if (f.servicesDetail && !f.description) f.description = f.servicesDetail;
+    if (f.description && !f.servicesDetail) f.servicesDetail = f.description;
+    if (f.issue && !f.servicesDetail) f.servicesDetail = f.issue;
+    if (f.problemDescription && !f.servicesDetail) f.servicesDetail = f.problemDescription;
+    if (f.problem && !f.problemName) f.problemName = f.problem;
+    if (f.cluster && !f.clusterName) f.clusterName = f.cluster;
+    if (f.building && !f.buildingName) f.buildingName = f.building;
+    if (f.flat && !f.flatNumber) f.flatNumber = f.flat;
+    if (f.days && !f.resolutionDays) f.resolutionDays = f.days;
+    return f;
+  };
+
+  const localWorkOrderFields = parseVoiceWorkOrderText(text);
+  const normalizeIntent = (parsed) => {
+    const fields = normalizeFields(parsed?.fields) || {};
+    if (!localWorkOrderFields && parsed?.action !== 'create_work_order') return parsed;
+    return {
+      ...parsed,
+      action: 'create_work_order',
+      fields: { ...fields, ...(localWorkOrderFields || {}) },
+      transcript: text,
+      reply: parsed?.reply || 'I’m registering this work order now.',
+    };
+  };
+
+  const config = getOpenAIConfig();
+  const useGemini =
+    (config.provider === 'gemini' && config.geminiApiKey?.trim()) ||
+    (!config.apiKey?.trim() && config.provider !== 'claude' && config.geminiApiKey?.trim());
+
+  const prompt = `You are the Voice AI Assistant for Al Bazzam Facilities & Operations Admin Console.
+Follow these guidelines:
+1. The user may speak in ANY language (English, Arabic, Hindi, Malayalam, Tamil, Urdu, Tagalog, Bengali, Telugu, French, Spanish, Chinese, etc., or mixed). Automatically detect the language, understand the intent, and output clean English values.
+2. Act directly on what the user wants: open pages/sections, open creation forms, fill form fields, save/submit forms, open/edit/delete work orders, search, export snag Excel, switch dark/light mode, or handle voice corrections/repeats.
+3. If the user is correcting a previous voice mistake (e.g. "replace X with Y", "change X to Y"), use action="replace_last" with replaceFrom and replaceTo. If they say "repeat", use action="repeat_last". If they say "listen again" / "retry", use action="retry_voice".
+
+Last spoken transcript: "${context?.lastTranscript || ''}"
+User message: "${text}"
+
+When the user reports a maintenance fault with its location, treat that as a request to register a new work order immediately, even if they do not say "create" or "register". Return action="create_work_order" and extract the spoken issue, cluster, building/tower, flat/unit, floor, and requested resolution days. Preserve leading zeroes in floor values such as "01". For example, "Fan is not working in cluster A building F, flat 101, floor 01. Solve within three days" means servicesDetail="Fan is not working", clusterName="A", buildingName="F", flatNumber="101", floor="01", resolutionDays=3, priority="Urgent". Do not invent a client or an engineer assignment.
+
+Return ONE valid JSON object with:
+- action: "create_work_order" | "navigate" | "open_create_job" | "open_create_ticket" | "open_create_staff" | "open_create_client" | "open_create_cluster" | "open_create_building" | "open_create_unit" | "open_create_category" | "open_job" | "edit_job" | "delete_job" | "fill_form" | "submit_form" | "set_theme" | "facilities_export_snag" | "search" | "refresh" | "close" | "replace_last" | "retry_voice" | "repeat_last" | "unknown"
+- tab: (for navigate / open_create_* / open_job / edit_job / delete_job) one of "dashboard" | "tickets" | "facilities" | "cms" | "team" | "settings" | "portal"
+- subTab: (optional)
+  - if tab="facilities": "jobs" | "handover" | "approvals" | "quotations" | "locations" | "clients" | "categories" | "team"
+  - if tab="settings": "general" | "supabase" | "telegram" | "ai" | "backend" | "branding"
+- fields: object with any relevant values from { name, email, phone, role, password, code, subject, description, priority, flatNumber, floor, clusterName, buildingName, clientName, clientPhone, clientEmail, servicesDetail, contractorNotes, specialInstructions, categoryName, problemName, resolutionDays }
+- replaceFrom: string (only for replace_last)
+- replaceTo: string (only for replace_last)
+- theme: "dark" | "light" (only for set_theme)
+- query: string (only for search | open_job | edit_job | delete_job)
+- reply: short friendly 1-sentence confirmation in English
+
+Output valid JSON only.`;
+
+  if (useGemini) {
+    try {
+      const parsed = await callGeminiJSON({
+        apiKey: config.geminiApiKey,
+        model: normalizeGeminiModel(config.geminiModel),
+        prompt,
+      });
+      return normalizeIntent({
+        source: 'gemini-assistant',
+        ...parsed,
+      });
+    } catch (e) {
+      console.warn('Global voice Gemini error:', e?.message || e);
+    }
+  }
+
+  if (config.provider === 'claude') {
+    try {
+      const parsed = await callClaudeJSON({ model: config.claudeModel, prompt });
+      return normalizeIntent({ source: 'claude-assistant', ...parsed });
+    } catch (e) {
+      console.warn('Global voice Claude error:', e?.message || e);
+    }
+  }
+
+  if (config.apiKey?.trim()) {
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${config.apiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model: config.model || 'gpt-4o-mini',
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
+        return normalizeIntent({
+          source: 'openai-assistant',
+          ...parsed,
+        });
+      }
+    } catch (e) {
+      console.warn('Global voice OpenAI error:', e?.message || e);
+    }
+  }
+
+  // Minimal offline fallback when no AI API key is configured
+  const lower = text.toLowerCase();
+  if (localWorkOrderFields) {
+    return {
+      source: 'voice-pattern',
+      action: 'create_work_order',
+      fields: localWorkOrderFields,
+      transcript: text,
+      reply: 'I’m registering this work order now.',
+    };
+  }
+  const offlineTable = [
+    [/^(?:save|submit)\b/, { action: 'submit_form', reply: 'Saving form.' }],
+    [/\b(?:new|create|add)\s+(?:a\s+)?(?:new\s+)?staff\b/, { action: 'open_create_staff', tab: 'team', reply: 'Opening Add Staff form.' }],
+    [/\b(?:new|create|add)\s+(?:a\s+)?(?:new\s+)?client\b/, { action: 'open_create_client', tab: 'facilities', subTab: 'clients', reply: 'Opening Add Client form.' }],
+    [/\b(?:new|create|add)\s+(?:a\s+)?(?:new\s+)?(?:work\s+order|job)\b/, { action: 'open_create_job', tab: 'facilities', reply: 'Opening New Work Order form.' }],
+    [/\b(?:new|create|add)\s+(?:a\s+)?(?:new\s+)?category\b/, { action: 'open_create_category', tab: 'facilities', subTab: 'categories', reply: 'Opening Add Category form.' }],
+    [/\b(?:staff\s+directory|team)\b/, { action: 'navigate', tab: 'team', reply: 'Opening Staff Directory.' }],
+    [/\b(?:handover|takeover)\b/, { action: 'navigate', tab: 'facilities', subTab: 'handover', reply: 'Opening Handover & Takeover.' }],
+    [/\bfacilities\b/, { action: 'navigate', tab: 'facilities', subTab: 'jobs', reply: 'Opening Facilities Console.' }],
+    [/\btickets?\b/, { action: 'navigate', tab: 'tickets', reply: 'Opening Tickets.' }],
+    [/\bdashboard\b/, { action: 'navigate', tab: 'dashboard', reply: 'Opening Dashboard.' }],
+    [/\bsettings?\b/, { action: 'navigate', tab: 'settings', subTab: 'general', reply: 'Opening Settings.' }],
+  ];
+  for (const [pattern, intent] of offlineTable) {
+    if (pattern.test(lower)) return { source: 'offline-fallback', ...intent };
+  }
+
+  return {
+    action: 'unknown',
+    reply: 'Please configure a Gemini, OpenAI, or Claude API connection in Settings for full AI Voice Assistant control.',
+  };
 };

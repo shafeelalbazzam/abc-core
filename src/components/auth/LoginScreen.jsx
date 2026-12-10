@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { demoUsers } from '../../data/authUsers';
 import { getSupabaseClient, isSupabaseConfigured } from '../../lib/supabaseClient';
+import { getProfileAvatar } from '../../utils/defaultAvatar';
 
 export default function LoginScreen({ onLogin, teamMembers = [] }) {
   const [email, setEmail] = useState('');
@@ -87,7 +88,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
             lowerDept === 'it department' ||
             lowerDept.includes('it department') ||
             lowerDept.startsWith('it') ||
-            lowerRole.includes('site engineer') ||
+            lowerRole === 'it' ||
             lowerRole.includes('it support') ||
             lowerRole.includes('software engineer') ||
             lowerRole.includes('it admin') ||
@@ -117,7 +118,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
             role: assignedRole,
             roleTitle: member.role || 'Staff Member',
             department: member.department,
-            avatar: member.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
+            avatar: getProfileAvatar(member.avatar),
             badgeColor: isAdmin
               ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-300 dark:border-purple-800'
               : isSupport
@@ -165,7 +166,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
           lowerDept === 'it department' ||
           lowerDept.includes('it department') ||
           lowerDept.startsWith('it') ||
-          lowerRole.includes('site engineer') ||
+          lowerRole === 'it' ||
           lowerRole.includes('it support') ||
           lowerRole.includes('software engineer') ||
           lowerRole.includes('it admin') ||
@@ -194,7 +195,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
           role: assignedRole,
           roleTitle: foundTeam.role || 'Staff Member',
           department: foundTeam.department,
-          avatar: foundTeam.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
+          avatar: getProfileAvatar(foundTeam.avatar),
           badgeColor: isAdmin
             ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-300 dark:border-purple-800'
             : isSupport
@@ -241,7 +242,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col md:flex-row bg-neutral-950 text-white select-none overflow-hidden font-sans">
+    <div className="h-[100dvh] w-full min-w-0 flex flex-col md:flex-row bg-neutral-950 text-white select-none overflow-hidden font-sans">
 
 
       {/* Right Column: Authentication Form & One-Click Demo Role Pickers */}

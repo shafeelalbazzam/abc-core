@@ -16,6 +16,7 @@ import {
   Handshake,
   Wrench,
 } from 'lucide-react';
+import { canAccessAppTab, getAllowedAppTabs, getAppAccessRole } from '../../utils/appAccess';
 
 export default function BottomNavBar({
   activeTab,
@@ -30,46 +31,26 @@ export default function BottomNavBar({
 }) {
   const [showMore, setShowMore] = useState(false);
 
-  const role = currentUser?.role || 'employee';
-  const userDept = (currentUser?.department || '').toLowerCase().trim();
-  const userRole = (currentUser?.role || '').toLowerCase().trim();
-  const userEmail = (currentUser?.email || '').toLowerCase().trim();
-
-  const isAdmin =
-    role === 'admin' ||
-    userRole === 'admin' ||
-    userRole.includes('admin') ||
-    userEmail.startsWith('admin@');
-
-  const isITDepartment =
-    userDept === 'it' ||
-    userDept === 'it department' ||
-    userDept.includes('it department') ||
-    userDept.startsWith('it') ||
-    userRole.includes('site engineer') ||
-    userRole.includes('it') ||
-    userRole.includes('admin') ||
-    userRole === 'it_support';
+  const role = getAppAccessRole(currentUser);
+  const allowedTabs = getAllowedAppTabs(currentUser);
 
   const getPrimaryTabs = () => {
-    if (role === 'employee' && !isITDepartment) {
+    if (role === 'EMPLOYEE') {
       return [
         { id: 'portal', label: 'Helpdesk', icon: LifeBuoy },
         { id: 'tickets', label: 'Requests', icon: Ticket, badge: ticketCount },
-        { id: 'facilities', label: 'Facilities', icon: Building2 },
       ];
     }
-    if (role === 'cms_editor' && !isITDepartment) {
+    if (role === 'CMS_EDITOR') {
       return [
         { id: 'cms', label: 'CMS', icon: Globe },
-        { id: 'facilities', label: 'Facilities', icon: Building2 },
       ];
     }
     return [
       { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
       { id: 'facilities', label: 'Facilities', icon: Building2 },
       { id: 'tickets', label: 'Tickets', icon: Ticket, badge: ticketCount },
-    ];
+    ].filter((tab) => allowedTabs.includes(tab.id));
   };
 
   const primaryTabs = getPrimaryTabs();
@@ -113,7 +94,7 @@ export default function BottomNavBar({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 text-xs">
-              {(isITDepartment || role === 'cms_editor') && (
+              {canAccessAppTab(currentUser, 'cms') && (
                 <>
                   <button
                     onClick={() => {
@@ -165,7 +146,7 @@ export default function BottomNavBar({
                 </>
               )}
 
-              {isITDepartment && (
+              {canAccessAppTab(currentUser, 'team') && (
                 <button
                   onClick={() => handleSelectTab('team')}
                   className={`p-3 rounded-xl border text-left flex items-center gap-2.5 ${
@@ -179,7 +160,7 @@ export default function BottomNavBar({
                 </button>
               )}
 
-              {isAdmin && (
+              {canAccessAppTab(currentUser, 'settings') && (
                 <button
                   onClick={() => handleSelectTab('settings')}
                   className={`p-3 rounded-xl border text-left flex items-center gap-2.5 ${

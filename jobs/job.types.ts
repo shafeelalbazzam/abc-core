@@ -20,10 +20,13 @@ export type JobStatus =
   | 'RESCHEDULED'
   // Completion & Multi-Tier Approval States
   | 'WORK_COMPLETED'
+  | 'UNDER_REVIEW'
   | 'ENGINEER_VERIFICATION'
   | 'COORDINATOR_REVIEW'
   | 'MANAGER_APPROVAL'
   | 'FINAL_CROSS_CHECK'
+  | 'CANCELLATION_INSPECTION'
+  | 'CANCELLATION_REVIEW'
   | 'CLOSED'
   | 'CANCELLED'
   // Backward compatibility aliases
@@ -117,6 +120,7 @@ export interface Job {
   building: string;
   locationType: LocationType;
   flatNumber: string;
+  floor?: string;
   flatId?: string;
   commonAreaSection?: string;
 
@@ -163,6 +167,7 @@ export interface Job {
   statusHistory: JobStatusUpdate[];
   signature?: JobSignature;
   quotation?: JobQuotation;
+  cancellationReport?: Record<string, unknown>;
   approvalHistory: ApprovalStepRecord[];
 
   createdAt: Date;
@@ -186,6 +191,7 @@ export interface JobDraft {
   building?: string;
   locationType?: LocationType;
   flatNumber?: string;
+  floor?: string;
   flatId?: string;
   commonAreaSection?: string;
   unitId?: string;

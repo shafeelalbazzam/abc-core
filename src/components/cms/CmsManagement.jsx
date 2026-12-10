@@ -35,10 +35,10 @@ export default function CmsManagement({
   ];
 
   return (
-    <div className="p-6 space-y-5 overflow-y-auto h-full text-neutral-900 dark:text-neutral-200 transition-colors">
+    <div className="min-w-0 p-3 sm:p-6 space-y-4 sm:space-y-5 overflow-y-auto h-full text-neutral-900 dark:text-neutral-200 transition-colors">
       {/* Studio Header & Sub-Tab Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="min-w-0 max-w-full flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {subTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeSubTab === tab.id;

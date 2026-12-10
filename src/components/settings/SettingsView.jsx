@@ -26,15 +26,25 @@ import {
 } from 'lucide-react';
 import { getSupabaseConfig, isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
 import {
+  fetchAllAppSettingsFromSupabase,
+  saveAppSettingToSupabase,
+} from '../../services/supabaseService';
+import {
   getTelegramConfig,
-  saveTelegramConfig,
+  saveTelegramConfigToSupabase,
   testTelegramConnection,
 } from '../../services/facilitiesService';
 import {
   getOpenAIConfig,
-  saveOpenAIConfig,
+  saveAIConfigToSupabase,
   testGeminiConnection,
   testOpenAIConnection,
+  testAnthropicConnection,
+  getAnthropicSecureStatus,
+  saveAnthropicApiKey,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_CLAUDE_MODEL,
+  normalizeGeminiModel,
 } from '../../services/aiService';
 
 export default function SettingsView({ theme, setTheme, onShowToast }) {
@@ -51,12 +61,32 @@ export default function SettingsView({ theme, setTheme, onShowToast }) {
     window.addEventListener('abc_mobile_back', onMobileBack);
     return () => window.removeEventListener('abc_mobile_back', onMobileBack);
   }, [mobileShowDetail]);
-  const [apiEndpoint, setApiEndpoint] = useState('https://api.albazzam.com/v1');
-  const [wsEndpoint, setWsEndpoint] = useState('wss://realtime.albazzam.com/events');
-  const [cdnEndpoint, setCdnEndpoint] = useState('https://cdn.albazzam.com/assets');
-  const [apiKey, setApiKey] = useState('bazzam_sec_884920194829103847');
-  const [companyName, setCompanyName] = useState('Al Bazzam Group Enterprise Systems');
-  const [supportEmail, setSupportEmail] = useState('itsupport@albazzam.com');
+
+  useEffect(() => {
+    const onVoiceCommand = (e) => {
+      const intent = e?.detail;
+      if (intent?.action === 'navigate' && intent.tab === 'settings' && intent.subTab) {
+        setActiveTab(intent.subTab);
+        setMobileShowDetail(true);
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, []);
+  const initialGeneral = (() => {
+    try {
+      const raw = localStorage.getItem('abc_general_settings');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  })();
+  const [apiEndpoint, setApiEndpoint] = useState(initialGeneral.apiEndpoint || '');
+  const [wsEndpoint, setWsEndpoint] = useState(initialGeneral.wsEndpoint || '');
+  const [cdnEndpoint, setCdnEndpoint] = useState(initialGeneral.cdnEndpoint || '');
+  const [apiKey, setApiKey] = useState(initialGeneral.apiKey || '');
+  const [companyName, setCompanyName] = useState(initialGeneral.companyName || '');
+  const [supportEmail, setSupportEmail] = useState(initialGeneral.supportEmail || '');
   const [isTestingConn, setIsTestingConn] = useState(false);
   const [connResult, setConnResult] = useState(null);
 
@@ -77,30 +107,56 @@ export default function SettingsView({ theme, setTheme, onShowToast }) {
   const initialAiConfig = getOpenAIConfig();
   const [aiProvider, setAiProvider] = useState(initialAiConfig.provider || 'gemini');
   const [geminiApiKey, setGeminiApiKey] = useState(initialAiConfig.geminiApiKey || '');
-  const [geminiModel, setGeminiModel] = useState(initialAiConfig.geminiModel || 'gemini-2.0-flash');
+  const [geminiModel, setGeminiModel] = useState(initialAiConfig.geminiModel || DEFAULT_GEMINI_MODEL);
   const [openaiApiKey, setOpenaiApiKey] = useState(initialAiConfig.apiKey || '');
   const [openaiModel, setOpenaiModel] = useState(initialAiConfig.model || 'gpt-4o-mini');
+  const [claudeModel, setClaudeModel] = useState(initialAiConfig.claudeModel || DEFAULT_CLAUDE_MODEL);
+  const [claudeApiKeyInput, setClaudeApiKeyInput] = useState('');
+  const [claudeKeyStatus, setClaudeKeyStatus] = useState({ available: false, configured: false });
   const [isTestingAi, setIsTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState(null);
 
-  const handleSaveAiSettings = (e) => {
+  useEffect(() => {
+    getAnthropicSecureStatus().then(setClaudeKeyStatus);
+  }, []);
+
+  const savePendingClaudeKey = async () => {
+    if (!claudeApiKeyInput.trim()) return false;
+    await saveAnthropicApiKey(claudeApiKeyInput.trim());
+    setClaudeApiKeyInput('');
+    setClaudeKeyStatus({ available: true, configured: true });
+    return true;
+  };
+
+  const handleSaveAiSettings = async (e) => {
     e?.preventDefault();
-    saveOpenAIConfig({
+    try {
+      if (aiProvider === 'claude') await savePendingClaudeKey();
+    } catch (err) {
+      onShowToast?.({ type: 'error', message: err?.message || 'Could not save the Claude API key securely.' });
+      return;
+    }
+    const res = await saveAIConfigToSupabase({
       provider: aiProvider,
       geminiApiKey: geminiApiKey.trim(),
       geminiModel,
+      claudeModel,
       apiKey: openaiApiKey.trim(),
       model: openaiModel,
     });
-    onShowToast?.({
-      type: 'success',
-      message: `${aiProvider === 'gemini' ? `Google Gemini (${geminiModel})` : `OpenAI (${openaiModel})`} settings saved.`
-    });
+    const label = aiProvider === 'gemini' ? `Google Gemini (${geminiModel})` : aiProvider === 'openai' ? `OpenAI (${openaiModel})` : `Claude (${claudeModel})`;
+    if (res?.success) {
+      onShowToast?.({ type: 'success', message: `${label} settings saved to Supabase.` });
+    } else if (res?.localOnly) {
+      onShowToast?.({ type: 'success', message: `${label} settings saved locally.` });
+    } else {
+      onShowToast?.({ type: 'warning', message: `Saved locally. Supabase sync note: ${res?.error || 'Check app_settings table'}` });
+    }
   };
 
   const handleTestAiConnection = async () => {
     const key = aiProvider === 'gemini' ? geminiApiKey.trim() : openaiApiKey.trim();
-    if (!key) {
+    if (aiProvider !== 'claude' && !key) {
       setAiTestResult({ success: false, message: 'Please enter an API key first.' });
       return;
     }
@@ -110,6 +166,9 @@ export default function SettingsView({ theme, setTheme, onShowToast }) {
       if (aiProvider === 'gemini') {
         await testGeminiConnection(key, geminiModel);
         setAiTestResult({ success: true, message: `Connected to Google Gemini (${geminiModel})!` });
+      } else if (aiProvider === 'claude') {
+        await testAnthropicConnection(claudeModel);
+        setAiTestResult({ success: true, message: `Connected to Claude (${claudeModel})!` });
       } else {
         await testOpenAIConnection(key, openaiModel);
         setAiTestResult({ success: true, message: `Connected to OpenAI (${openaiModel})!` });
@@ -123,10 +182,47 @@ export default function SettingsView({ theme, setTheme, onShowToast }) {
 
   const isConnected = isSupabaseConfigured();
 
-  const handleSaveTelegram = (e) => {
+  useEffect(() => {
+    if (!isConnected) return;
+    let active = true;
+    fetchAllAppSettingsFromSupabase().then((settingsMap) => {
+      if (!active || !settingsMap) return;
+      if (settingsMap.telegram) {
+        setTelegramConfig((prev) => ({ ...prev, ...settingsMap.telegram }));
+      }
+      if (settingsMap.ai) {
+        const ai = settingsMap.ai;
+        if (ai.provider) setAiProvider(ai.provider);
+        if (ai.geminiApiKey !== undefined) setGeminiApiKey(ai.geminiApiKey);
+        if (ai.geminiModel) setGeminiModel(normalizeGeminiModel(ai.geminiModel));
+        if (ai.claudeModel) setClaudeModel(ai.claudeModel);
+        if (ai.apiKey !== undefined) setOpenaiApiKey(ai.apiKey);
+        if (ai.model) setOpenaiModel(ai.model);
+      }
+      if (settingsMap.general) {
+        const g = settingsMap.general;
+        if (g.apiEndpoint) setApiEndpoint(g.apiEndpoint);
+        if (g.wsEndpoint) setWsEndpoint(g.wsEndpoint);
+        if (g.cdnEndpoint) setCdnEndpoint(g.cdnEndpoint);
+        if (g.apiKey) setApiKey(g.apiKey);
+        if (g.companyName) setCompanyName(g.companyName);
+        if (g.supportEmail) setSupportEmail(g.supportEmail);
+        if (g.theme && setTheme) setTheme(g.theme);
+      }
+    });
+    return () => { active = false; };
+  }, [isConnected]);
+
+  const handleSaveTelegram = async (e) => {
     e?.preventDefault();
-    saveTelegramConfig(telegramConfig);
-    onShowToast?.({ type: 'success', message: 'Supabase & Telegram synchronization settings saved.' });
+    const res = await saveTelegramConfigToSupabase(telegramConfig);
+    if (res?.success) {
+      onShowToast?.({ type: 'success', message: 'Telegram bot settings saved to Supabase.' });
+    } else if (res?.localOnly) {
+      onShowToast?.({ type: 'success', message: 'Telegram bot settings saved locally.' });
+    } else {
+      onShowToast?.({ type: 'warning', message: `Saved locally. Supabase sync note: ${res?.error || 'Check app_settings table'}` });
+    }
   };
 
   const handleTestTelegram = async () => {
@@ -302,9 +398,54 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
     }, 1200);
   };
 
-  const handleSaveSettings = (e) => {
-    e.preventDefault();
-    onShowToast('Settings saved successfully!');
+  const handleSaveSettings = async (e) => {
+    e?.preventDefault();
+    try {
+      if (aiProvider === 'claude') await savePendingClaudeKey();
+    } catch (err) {
+      onShowToast?.({ type: 'error', message: err?.message || 'Could not save the Claude API key securely.' });
+      return;
+    }
+    const generalPayload = {
+      apiEndpoint: apiEndpoint.trim(),
+      wsEndpoint: wsEndpoint.trim(),
+      cdnEndpoint: cdnEndpoint.trim(),
+      apiKey: apiKey.trim(),
+      companyName: companyName.trim(),
+      supportEmail: supportEmail.trim(),
+      theme,
+    };
+    try {
+      localStorage.setItem('abc_general_settings', JSON.stringify(generalPayload));
+    } catch { }
+
+    const [genRes, tgRes, aiRes] = await Promise.all([
+      saveAppSettingToSupabase('general', generalPayload),
+      saveTelegramConfigToSupabase(telegramConfig),
+      saveAIConfigToSupabase({
+        provider: aiProvider,
+        geminiApiKey: geminiApiKey.trim(),
+        geminiModel,
+        claudeModel,
+        apiKey: openaiApiKey.trim(),
+        model: openaiModel,
+      }),
+    ]);
+
+    const firstErr = [genRes, tgRes, aiRes].find((r) => r && !r.success && !r.localOnly);
+    if (firstErr) {
+      onShowToast?.({
+        type: 'warning',
+        message: `Settings saved locally. Supabase sync note: ${firstErr.error || 'Run app_settings SQL in Supabase'}`,
+      });
+    } else {
+      onShowToast?.({
+        type: 'success',
+        message: isConnected
+          ? 'All settings (General, Telegram Bot & AI) saved to Supabase!'
+          : 'Settings saved locally!',
+      });
+    }
   };
 
   return (
@@ -322,7 +463,7 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
             <span>Suite Configuration & Settings</span>
           </h2>
           <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 mt-1">
-            Configure appearance, Supabase, Telegram sync, Gemini/OpenAI, and enterprise rules.
+            Configure appearance, Supabase, Telegram sync, Gemini/OpenAI/Claude, and enterprise rules.
           </p>
         </div>
 
@@ -365,7 +506,7 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
             {
               id: 'ai',
               title: 'AI Integration (Gemini / OpenAI)',
-              subtitle: aiProvider === 'gemini' ? `Google Gemini (${geminiModel})` : `OpenAI (${openaiModel})`,
+              subtitle: aiProvider === 'gemini' ? `Google Gemini (${geminiModel})` : aiProvider === 'openai' ? `OpenAI (${openaiModel})` : `Claude (${claudeModel})`,
               icon: Sparkles,
               iconColor: 'text-indigo-600 bg-indigo-500/10',
               activeDot: Boolean(geminiApiKey || openaiApiKey),
@@ -1034,21 +1175,21 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
         </div>
       )}
 
-      {/* Tab 6: AI Integration (Gemini / OpenAI) */}
+      {/* Tab 6: AI Integration */}
       {activeTab === 'ai' && (
         <div className="border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 bg-white dark:bg-neutral-950 space-y-6 shadow-xs">
           <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
             <h3 className="text-base font-bold text-neutral-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              <span>AI Integration Settings (Google Gemini &amp; OpenAI)</span>
+              <span>AI Integration Settings (Gemini, OpenAI &amp; Claude)</span>
             </h3>
             <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
-              {aiProvider === 'gemini' ? geminiModel : openaiModel}
+              {aiProvider === 'gemini' ? geminiModel : aiProvider === 'openai' ? openaiModel : claudeModel}
             </span>
           </div>
 
           <form onSubmit={handleSaveAiSettings} className="space-y-5 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <button
                 type="button"
                 onClick={() => { setAiProvider('gemini'); setAiTestResult(null); }}
@@ -1073,6 +1214,18 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
                 <div className="font-bold">OpenAI</div>
                 <div className="text-[11px] text-neutral-500 mt-0.5">GPT-4o Mini / GPT-4o</div>
               </button>
+              <button
+                type="button"
+                onClick={() => { setAiProvider('claude'); setAiTestResult(null); }}
+                className={`p-3 rounded-lg border text-left transition-all ${
+                  aiProvider === 'claude'
+                    ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-900 dark:text-orange-200 ring-2 ring-orange-500/20'
+                    : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900'
+                }`}
+              >
+                <div className="font-bold">Anthropic Claude</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">Claude Sonnet 5 • Secure desktop key storage</div>
+              </button>
             </div>
 
             {aiProvider === 'gemini' ? (
@@ -1088,6 +1241,13 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
                     placeholder="AIzaSy..."
                     className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-xs"
                   />
+                  <p className="mt-2 text-[11px] leading-5 text-neutral-600 dark:text-neutral-400">
+                    Gemini API quota follows the AI Studio project billing tier. A Google AI Pro chat allowance does not automatically change this key’s API tier; eligible Developer Program credits must be linked to a billing account for this project. If the project shows Free tier, use{' '}
+                    <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noreferrer" className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">
+                      Set up billing
+                    </a>{' '}
+                    for this same project, then verify its tier in Dashboard &gt; Rate Limits. API billing or eligible credits may apply.
+                  </p>
                 </div>
                 <div>
                   <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
@@ -1098,13 +1258,13 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
                     onChange={(e) => setGeminiModel(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
                   >
-                    <option value="gemini-2.0-flash">Gemini 2.0 Flash (Fast &amp; Accurate)</option>
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Latest Reasoning)</option>
-                    <option value="gemini-1.5-flash">Gemini 1.5 Flash (Stable Legacy)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Recommended)</option>
+                    <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
                   </select>
                 </div>
               </div>
-            ) : (
+            ) : aiProvider === 'openai' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
@@ -1117,6 +1277,12 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
                     placeholder="sk-proj-..."
                     className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-xs"
                   />
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                    ChatGPT Go does not include an API key or API usage. Create an OpenAI API key at{' '}
+                    <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer" className="text-purple-600 dark:text-purple-400 hover:underline">API keys</a>
+                    {' '}and set up separate API billing at{' '}
+                    <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noreferrer" className="text-purple-600 dark:text-purple-400 hover:underline">Billing</a>.
+                  </p>
                 </div>
                 <div>
                   <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
@@ -1132,6 +1298,68 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
                     <option value="gpt-3.5-turbo">GPT-3.5 Turbo</option>
                   </select>
                 </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {claudeKeyStatus.available ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                    <div>
+                      <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                        Anthropic API Key
+                      </label>
+                      <input
+                        type="password"
+                        value={claudeApiKeyInput}
+                        onChange={(e) => { setClaudeApiKeyInput(e.target.value); setAiTestResult(null); }}
+                        placeholder={claudeKeyStatus.configured ? 'Saved securely on this device — enter to replace' : 'Paste a new Anthropic API key'}
+                        autoComplete="new-password"
+                        className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-xs"
+                      />
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+                        <span className={claudeKeyStatus.configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-neutral-500'}>
+                          {claudeKeyStatus.configured ? 'Key encrypted by this desktop device' : 'Key is saved only after you press Save AI Settings'}
+                        </span>
+                        {claudeKeyStatus.configured && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await window.electronAPI.clearAnthropicApiKey();
+                                setClaudeKeyStatus({ available: true, configured: false });
+                                setAiTestResult(null);
+                              } catch (err) {
+                                setAiTestResult({ success: false, message: err?.message || 'Could not remove the saved key.' });
+                              }
+                            }}
+                            className="text-rose-600 hover:underline"
+                          >Remove saved key</button>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                        Claude Model
+                      </label>
+                      <select
+                        value={claudeModel}
+                        onChange={(e) => setClaudeModel(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                      >
+                        <option value="claude-sonnet-5">Claude Sonnet 5 (Recommended)</option>
+                        <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
+                        <option value="claude-opus-5">Claude Opus 5</option>
+                        <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5</option>
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
+                    Claude keys are not accepted in the browser because that would expose the key. Open the desktop app to save it with device encryption, or configure <code>ANTHROPIC_API_KEY</code> behind a trusted server proxy for web use.
+                  </div>
+                )}
+                <p className="text-[11px] text-neutral-500">
+                  Claude API usage is billed through Anthropic Console separately from a Claude Pro chat subscription.
+                </p>
               </div>
             )}
 

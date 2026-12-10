@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Wrench,
   Building2,
-  Users,
   CheckCircle2,
   Clock,
   AlertTriangle,
@@ -13,7 +12,6 @@ import {
   Printer,
   ShieldCheck,
   ChevronRight,
-  UserCheck,
   Calendar,
   Layers,
   MapPin,
@@ -23,7 +21,6 @@ import {
   ArrowUpRight,
   RefreshCw,
   Eye,
-  Award,
   Radio,
   Settings,
   Send,
@@ -34,18 +31,14 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { exportSnagReportToExcel } from '../../utils/excelExport';
+import { isSupabaseConfigured } from '../../lib/supabaseClient';
 import {
   FACILITY_ROLES,
+  facilityRoleForUser,
+  isJobAssignedToUser,
   JOB_STATUSES,
   hasFacilityPermission,
   isTerminalJobStatus,
-  MOCK_CLUSTERS,
-  MOCK_BUILDINGS,
-  MOCK_UNITS,
-  COMMON_AREA_SECTIONS,
-  MOCK_COMPLAINT_CATEGORIES,
-  MOCK_SUPERVISORS,
-  MOCK_COWORKERS,
   loadSavedJobs,
   saveJobsToStorage,
   loadSavedClusters,
@@ -65,8 +58,6 @@ import {
   fetchClientsFromSupabase,
   syncClientToSupabase,
   deleteClientFromSupabase,
-  loadConsoleRole,
-  saveConsoleRole,
   generateJobPrintHtml,
   fetchJobsFromSupabase,
   syncJobToSupabase,
@@ -75,6 +66,10 @@ import {
   fetchClustersFromSupabase,
   fetchBuildingsFromSupabase,
   fetchFlatsFromSupabase,
+  fetchCommonAreasFromSupabase,
+  fetchComplaintCatalogFromSupabase,
+  loadSavedComplaintCategories,
+  saveComplaintCategoriesToStorage,
   fetchUserRolesFromSupabase,
   subscribeToUserRolesRealtime,
   sendTelegramJobNotification,
@@ -85,26 +80,53 @@ import JobDetailModal from './JobDetailModal';
 import CreateJobModal from './CreateJobModal';
 import QuotationModal from './QuotationModal';
 import LocationsManager from './LocationsManager';
-import TeamRosterManager from './TeamRosterManager';
 import ClientsManager from './ClientsManager';
 import HandoverTakeoverManager from './HandoverTakeoverManager';
+import ComplaintCatalogManager from './ComplaintCatalogManager';
+import { useConfirmDialog } from '../../utils/useConfirmDialog';
+
+const normalizeDirectoryLabel = (value) => String(value || '')
+  .toLowerCase()
+  .replace(/\b(cluster|zone|building|tower|block)\b/g, ' ')
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim();
+
+const findDirectoryMatches = (items, query, getLabels) => {
+  const queryLabel = normalizeDirectoryLabel(query);
+  if (!queryLabel) return [];
+  const queryTokens = queryLabel.split(/\s+/).filter(Boolean);
+  return items.filter((item) => getLabels(item).some((label) => {
+    const candidate = normalizeDirectoryLabel(label);
+    if (!candidate) return false;
+    if (candidate === queryLabel || candidate.includes(queryLabel) || queryLabel.includes(candidate)) return true;
+    const candidateTokens = candidate.split(/\s+/);
+    return queryTokens.length === 1 && candidateTokens.includes(queryTokens[0]);
+  }));
+};
 
 export default function FacilitiesConsole({
   currentUser,
   isAdmin = false,
   onShowToast,
 }) {
+  const { confirm, dialog } = useConfirmDialog();
   const [jobs, setJobs] = useState(loadSavedJobs);
-  const [clusters, setClusters] = useState(loadSavedClusters);
-  const [buildings, setBuildings] = useState(loadSavedBuildings);
-  const [units, setUnits] = useState(loadSavedUnits);
+  const [clusters, setClusters] = useState(() => isSupabaseConfigured() ? [] : loadSavedClusters());
+  const [buildings, setBuildings] = useState(() => isSupabaseConfigured() ? [] : loadSavedBuildings());
+  const [units, setUnits] = useState(() => isSupabaseConfigured() ? [] : loadSavedUnits());
   const [commonAreas, setCommonAreas] = useState(loadSavedCommonAreas);
-  const [supervisors, setSupervisors] = useState(loadSavedSupervisors);
-  const [coworkers, setCoworkers] = useState(loadSavedCoworkers);
-  const [clients, setClients] = useState(loadSavedClients);
+  const [supervisors, setSupervisors] = useState(() => isSupabaseConfigured() ? [] : loadSavedSupervisors());
+  const [coworkers, setCoworkers] = useState(() => isSupabaseConfigured() ? [] : loadSavedCoworkers());
+  const [clients, setClients] = useState(() => isSupabaseConfigured() ? [] : loadSavedClients());
+  const [complaintCategories, setComplaintCategories] = useState([]);
 
-  const [activeRole, setActiveRole] = useState(loadConsoleRole);
-  const [consoleTab, setConsoleTab] = useState('jobs'); // jobs, approvals, quotations, locations, clients, team
+  const activeRole = facilityRoleForUser(currentUser, isAdmin);
+  const isTechnician = activeRole === 'COWORKER';
+  const canViewAllJobs = hasFacilityPermission(activeRole, 'VIEW_ALL_JOBS');
+  const visibleJobs = useMemo(() => (
+    canViewAllJobs ? jobs : jobs.filter((job) => isJobAssignedToUser(job, currentUser))
+  ), [jobs, canViewAllJobs, currentUser]);
+  const [consoleTab, setConsoleTab] = useState('jobs'); // jobs, approvals, quotations, locations, clients, categories, handover
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [clusterFilter, setClusterFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
@@ -123,8 +145,15 @@ export default function FacilitiesConsole({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingJob, setEditingJob] = useState(null);
   const [quotationJob, setQuotationJob] = useState(null);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(() => isSupabaseConfigured());
+  const [pendingVoiceWorkOrder, setPendingVoiceWorkOrder] = useState(null);
   const [mobileSectionOpen, setMobileSectionOpen] = useState(false);
+
+  useEffect(() => {
+    if (isTechnician && ['handover', 'approvals'].includes(consoleTab)) {
+      setConsoleTab('jobs');
+    }
+  }, [isTechnician, consoleTab]);
 
   useEffect(() => {
     const onMobileBack = (e) => {
@@ -143,11 +172,260 @@ export default function FacilitiesConsole({
     return () => window.removeEventListener('abc_mobile_back', onMobileBack);
   }, [selectedJob, showCreateModal, mobileSectionOpen]);
 
+  useEffect(() => {
+    const onVoiceCommand = async (e) => {
+      const intent = e?.detail;
+      if (!intent) return;
+      if (intent.action === 'navigate' && intent.tab === 'facilities' && intent.subTab) {
+        const restrictedTechnicianTab = isTechnician && ['handover', 'approvals'].includes(intent.subTab);
+        setConsoleTab(restrictedTechnicianTab ? 'jobs' : intent.subTab);
+        if (restrictedTechnicianTab) {
+          onShowToast?.('Handover and approval pipeline views are not available for technicians.', 'warning');
+        }
+        setSelectedJob(null);
+        setShowCreateModal(false);
+        setEditingJob(null);
+        setMobileSectionOpen(true);
+      } else if (['open_create_client', 'open_create_cluster', 'open_create_building', 'open_create_unit', 'open_create_category'].includes(intent.action)) {
+        const targetTab = intent.subTab || (intent.action === 'open_create_client' ? 'clients' : intent.action === 'open_create_category' ? 'categories' : 'locations');
+        setConsoleTab(targetTab);
+        setSelectedJob(null);
+        setShowCreateModal(false);
+        setEditingJob(null);
+        setMobileSectionOpen(true);
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('abc_voice_command', { detail: { ...intent, _routed: true } }));
+        }, 60);
+      } else if (intent.action === 'open_create_job') {
+        if (hasFacilityPermission(activeRole, 'CREATE_JOB')) {
+          setEditingJob(null);
+          setSelectedJob(null);
+          setShowCreateModal(true);
+        } else {
+          onShowToast?.('Only Admin, Facilities Manager, or Coordinator can create a new work order.', 'warning');
+        }
+      } else if (intent.action === 'create_work_order') {
+        if (!hasFacilityPermission(activeRole, 'CREATE_JOB')) {
+          onShowToast?.('Only Admin, Facilities Manager, or Coordinator can create a new work order.', 'error');
+          return;
+        }
+        if (isSyncing) {
+          setPendingVoiceWorkOrder(intent);
+          onShowToast?.('Loading the cluster and building directory before registering the voice work order…', 'info');
+          return;
+        }
+
+        const fields = intent.fields || {};
+        const clusterQuery = fields.clusterName || fields.cluster || '';
+        const buildingQuery = fields.buildingName || fields.buildingNumber || fields.building || '';
+        const flatNumber = String(fields.flatNumber || fields.unitNumber || fields.flat || '').trim();
+        const servicesDetail = String(fields.servicesDetail || fields.issue || fields.description || fields.problemName || '').trim();
+        if (!clusterQuery || !buildingQuery || !flatNumber || !servicesDetail) {
+          onShowToast?.('Voice work order needs the issue, cluster, building, and flat number. Please say the missing detail and try again.', 'warning');
+          return;
+        }
+
+        const matchedClusters = findDirectoryMatches(
+          clusters,
+          clusterQuery,
+          (cluster) => [cluster.name, cluster.code]
+        );
+        if (matchedClusters.length !== 1) {
+          onShowToast?.(
+            matchedClusters.length === 0
+              ? `Could not find cluster "${clusterQuery}" in the directory. Add it first, then try again.`
+              : `More than one cluster matches "${clusterQuery}". Say the full cluster name or code.`,
+            'warning'
+          );
+          return;
+        }
+
+        const selectedCluster = matchedClusters[0];
+        const matchedBuildings = findDirectoryMatches(
+          buildings.filter((building) => String(building.clusterId) === String(selectedCluster.id)),
+          buildingQuery,
+          (building) => [building.name, building.buildingNumber]
+        );
+        if (matchedBuildings.length !== 1) {
+          onShowToast?.(
+            matchedBuildings.length === 0
+              ? `Could not find building "${buildingQuery}" in ${selectedCluster.name}. Add it to that cluster first, then try again.`
+              : `More than one building in ${selectedCluster.name} matches "${buildingQuery}". Say the full building name or code.`,
+            'warning'
+          );
+          return;
+        }
+
+        const selectedBuilding = matchedBuildings[0];
+        const matchedUnit = units.find((unit) =>
+          String(unit.buildingId) === String(selectedBuilding.id) &&
+          normalizeDirectoryLabel(unit.unitNumber || unit.flatNumber) === normalizeDirectoryLabel(flatNumber)
+        );
+        const floor = String(fields.floor || fields.floorNumber || '').replace(/^(?:floor|level)\s*/i, '').trim();
+        const validPriorities = ['Normal', 'Urgent', 'Critical', 'Emergency'];
+        const spokenPriority = validPriorities.find((value) =>
+          value.toLowerCase() === String(fields.priority || '').toLowerCase()
+        );
+        const dayWordValues = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+        const requestedDaysRaw = fields.resolutionDays || fields.priorityDays;
+        const requestedDays = Number(requestedDaysRaw) || dayWordValues[String(requestedDaysRaw || '').toLowerCase()];
+        const resolutionDays = Number.isInteger(requestedDays) && requestedDays > 0 && requestedDays <= 365
+          ? requestedDays
+          : ['Urgent', 'Critical', 'Emergency'].includes(spokenPriority) ? 3 : 11;
+        const priority = spokenPriority && spokenPriority !== 'Normal'
+          ? spokenPriority
+          : resolutionDays <= 3 ? 'Urgent' : spokenPriority || 'Normal';
+
+        const normalizeName = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const inferredCategoryName = /\b(fan|air\s*condition|\bac\b|cooling|ventilat)/i.test(servicesDetail)
+          ? 'HVAC & Cooling'
+          : 'General Maintenance';
+        const requestedCategory = normalizeName(fields.categoryName || inferredCategoryName);
+        const selectedCategory = complaintCategories.find((category) => {
+          const name = normalizeName(category.name);
+          return requestedCategory && (name === requestedCategory || name.includes(requestedCategory) || requestedCategory.includes(name));
+        }) || complaintCategories.find((category) => /general maintenance/i.test(category.name || ''));
+        const requestedProblem = normalizeName(fields.problemName || servicesDetail);
+        const selectedProblem = selectedCategory?.problems?.find((problem) => {
+          const name = normalizeName(problem.name);
+          return name === requestedProblem || name.includes(requestedProblem) || requestedProblem.includes(name);
+        });
+        const selectedClient = matchedUnit?.clientId
+          ? clients.find((client) => String(client.id) === String(matchedUnit.clientId))
+          : null;
+        const sequence = jobs.reduce((max, job) => {
+          const match = String(job.jobNo || '').match(/^ALB-JOB-\d{4}-(\d+)$/i);
+          return match ? Math.max(max, Number(match[1]) || 0) : max;
+        }, 0) + 1;
+        const year = new Date().getFullYear();
+        const jobNo = `ALB-JOB-${year}-${String(sequence).padStart(5, '0')}`;
+        const now = new Date().toISOString();
+        const coordinatorName = currentUser?.name || currentUser?.fullName || currentUser?.username || currentUser?.email || FACILITY_ROLES[activeRole]?.name || 'Operations Coordinator';
+        const requestedResolution = fields.resolutionDays || fields.priorityDays
+          ? `Resolve within ${resolutionDays} day${resolutionDays === 1 ? '' : 's'} as requested by voice.`
+          : '';
+        const voiceInstructions = [fields.specialInstructions, requestedResolution].filter(Boolean).join(' ');
+        const voiceTranscript = String(intent.transcript || intent.rawTranscript || '').trim();
+        const newJob = {
+          id: jobNo,
+          jobNo,
+          csrComplaintNo: `CSR-${98420 + sequence}`,
+          dear: 'Unassigned',
+          loggedDate: new Date().toLocaleDateString('en-GB'),
+          priority,
+          priorityDays: resolutionDays,
+          clusterId: selectedCluster.id,
+          clusterName: selectedCluster.name,
+          buildingId: selectedBuilding.id,
+          buildingNumber: selectedBuilding.buildingNumber || selectedBuilding.name,
+          building: selectedBuilding.name || selectedBuilding.buildingNumber,
+          flatId: matchedUnit?.id || `f_${selectedBuilding.id}_${flatNumber.replace(/[^a-zA-Z0-9]/g, '_')}`,
+          flatNumber,
+          floor,
+          locationType: 'Flat',
+          complaintType: 'Work Order',
+          complaintSource: 'Voice Assistant',
+          categoryId: selectedCategory?.id || null,
+          categoryName: selectedCategory?.name || fields.categoryName || 'General Maintenance',
+          problemId: selectedProblem?.id || null,
+          problemName: selectedProblem?.name || fields.problemName || servicesDetail,
+          servicesDetail,
+          contractorNotes: String(fields.contractorNotes || '').trim(),
+          clientName: matchedUnit?.clientName || selectedClient?.name || '',
+          clientPhone: matchedUnit?.clientPhone || selectedClient?.phone || '',
+          clientEmail: matchedUnit?.clientEmail || selectedClient?.email || '',
+          coordinatorId: currentUser?.id ? String(currentUser.id) : 'coord_1',
+          coordinatorName,
+          createdBy: coordinatorName,
+          engineerId: '',
+          engineerName: '',
+          assignedCoworkers: [],
+          scheduledVisitDate: '',
+          scheduledVisitTime: '',
+          specialInstructions: voiceInstructions,
+          status: 'NEW',
+          beforePhotos: [],
+          afterPhotos: [],
+          notes: [
+            `Work order created by Voice Assistant for ${coordinatorName}`,
+            ...(voiceTranscript ? [`Voice request: ${voiceTranscript}`] : []),
+          ],
+          materials: [],
+          statusHistory: [{
+            status: 'NEW',
+            userName: coordinatorName,
+            timestamp: now,
+            notes: 'Work order registered from a voice report; awaiting site engineer or supervisor assignment.',
+          }],
+          approvalHistory: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        setConsoleTab('jobs');
+        setShowCreateModal(false);
+        setEditingJob(null);
+        setMobileSectionOpen(true);
+        await handleCreateJob(newJob, { notifyViaTelegram: true });
+      } else if (intent.action === 'open_job' || intent.action === 'edit_job' || intent.action === 'delete_job') {
+        const q = String(intent.query || '').trim().toLowerCase();
+        const num = Number(q.replace(/^#/, ''));
+        const matched =
+          (Number.isInteger(num) && num > 0 && num <= visibleJobs.length ? visibleJobs[num - 1] : null) ||
+          visibleJobs.find((j) =>
+            String(j.jobNo || '').toLowerCase().includes(q) ||
+            String(j.id || '').toLowerCase().includes(q) ||
+            String(j.problemName || '').toLowerCase().includes(q)
+          );
+        if (!matched) {
+          onShowToast?.(`Work order "${intent.query}" not found.`, 'warning');
+          return;
+        }
+        if (intent.action === 'open_job') {
+          setSelectedJob(matched);
+        } else if (intent.action === 'edit_job') {
+          handleStartEdit(matched);
+        } else if (intent.action === 'delete_job') {
+          handleDeleteJob(matched);
+        }
+      } else if (intent.action === 'search') {
+        setConsoleTab('jobs');
+        setSearchQuery(intent.query || '');
+        setMobileSectionOpen(true);
+      } else if (intent.action === 'refresh') {
+        loadDynamicData();
+      } else if (intent.action === 'facilities_export_snag') {
+        const res = await exportSnagReportToExcel(filteredJobs, { onlyCompleted: true });
+        if (!res?.success) {
+          onShowToast?.(res?.reason || 'No completed jobs to export', 'warning');
+        } else {
+          onShowToast?.(`Exported ${res.filename}`, 'success');
+        }
+      } else if (intent.action === 'close') {
+        setSelectedJob(null);
+        setShowCreateModal(false);
+        setMobileSectionOpen(false);
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, [activeRole, visibleJobs, clusters, buildings, units, complaintCategories, clients, currentUser, isSyncing]);
+
+  useEffect(() => {
+    if (!pendingVoiceWorkOrder || isSyncing) return undefined;
+    const timer = window.setTimeout(() => {
+      const intent = pendingVoiceWorkOrder;
+      setPendingVoiceWorkOrder(null);
+      window.dispatchEvent(new CustomEvent('abc_voice_command', { detail: intent }));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingVoiceWorkOrder, isSyncing]);
+
   // Dynamic Initial Load & Realtime Sync with Supabase (Bridging Telegram Bot)
   const loadDynamicData = async () => {
     setIsSyncing(true);
     try {
-      const [supaJobs, supaClusters, supaBuildings, supaFlats, supaUserRoles, supaClients] =
+      const [supaJobs, supaClusters, supaBuildings, supaFlats, supaUserRoles, supaClients, supaComplaintCatalog, supaCommonAreas] =
         await Promise.allSettled([
           fetchJobsFromSupabase(),
           fetchClustersFromSupabase(),
@@ -155,7 +433,26 @@ export default function FacilitiesConsole({
           fetchFlatsFromSupabase(),
           fetchUserRolesFromSupabase(),
           fetchClientsFromSupabase(),
+          fetchComplaintCatalogFromSupabase(),
+          fetchCommonAreasFromSupabase(),
         ]);
+
+      if (supaCommonAreas.status === 'fulfilled' && Array.isArray(supaCommonAreas.value)) {
+        setCommonAreas(supaCommonAreas.value);
+        saveCommonAreasToStorage(supaCommonAreas.value);
+      } else if (isSupabaseConfigured()) {
+        setCommonAreas([]);
+        saveCommonAreasToStorage([]);
+      }
+
+      if (supaComplaintCatalog.status === 'fulfilled' && Array.isArray(supaComplaintCatalog.value)) {
+        setComplaintCategories(supaComplaintCatalog.value);
+        saveComplaintCategoriesToStorage(supaComplaintCatalog.value);
+      } else {
+        const fallbackCatalog = isSupabaseConfigured() ? [] : loadSavedComplaintCategories();
+        setComplaintCategories(fallbackCatalog);
+        saveComplaintCategoriesToStorage(fallbackCatalog);
+      }
 
       if (
         supaClients.status === 'fulfilled' &&
@@ -163,6 +460,9 @@ export default function FacilitiesConsole({
       ) {
         setClients(supaClients.value);
         saveClientsToStorage(supaClients.value);
+      } else if (isSupabaseConfigured()) {
+        setClients([]);
+        saveClientsToStorage([]);
       }
 
       if (
@@ -178,6 +478,9 @@ export default function FacilitiesConsole({
       ) {
         setClusters(supaClusters.value);
         saveClustersToStorage(supaClusters.value);
+      } else if (isSupabaseConfigured()) {
+        const cachedClusters = loadSavedClusters();
+        setClusters(cachedClusters);
       }
       if (
         supaBuildings.status === 'fulfilled' &&
@@ -185,6 +488,9 @@ export default function FacilitiesConsole({
       ) {
         setBuildings(supaBuildings.value);
         saveBuildingsToStorage(supaBuildings.value);
+      } else if (isSupabaseConfigured()) {
+        const cachedBuildings = loadSavedBuildings();
+        setBuildings(cachedBuildings);
       }
       if (
         supaFlats.status === 'fulfilled' &&
@@ -192,6 +498,9 @@ export default function FacilitiesConsole({
       ) {
         setUnits(supaFlats.value);
         saveUnitsToStorage(supaFlats.value);
+      } else if (isSupabaseConfigured()) {
+        setUnits([]);
+        saveUnitsToStorage([]);
       }
       // Hydrate Supervisors & Coworkers directly from user_roles
       if (
@@ -203,6 +512,11 @@ export default function FacilitiesConsole({
         saveSupervisorsToStorage(supaSups || []);
         setCoworkers(supaCws || []);
         saveCoworkersToStorage(supaCws || []);
+      } else if (isSupabaseConfigured()) {
+        setSupervisors([]);
+        saveSupervisorsToStorage([]);
+        setCoworkers([]);
+        saveCoworkersToStorage([]);
       }
     } catch (err) {
       console.warn('Initial Supabase fetch error:', err);
@@ -336,12 +650,48 @@ export default function FacilitiesConsole({
     };
   }, []);
 
-  // Sync role to localStorage
-  const handleRoleChange = (newRole) => {
-    setActiveRole(newRole);
-    saveConsoleRole(newRole);
-    onShowToast?.(`Switched to ${FACILITY_ROLES[newRole]?.name} persona`, 'info');
-  };
+  useEffect(() => {
+    if (!showCreateModal) return undefined;
+    let active = true;
+    Promise.allSettled([
+      fetchComplaintCatalogFromSupabase(),
+      fetchClustersFromSupabase(),
+      fetchBuildingsFromSupabase(),
+      fetchFlatsFromSupabase(),
+    ]).then(([catalogResult, clusterResult, buildingResult, flatResult]) => {
+      if (!active) return;
+      const catalog = catalogResult.status === 'fulfilled' ? catalogResult.value : null;
+      const freshCatalog = Array.isArray(catalog)
+        ? catalog
+        : isSupabaseConfigured() ? [] : loadSavedComplaintCategories();
+      setComplaintCategories(freshCatalog);
+      saveComplaintCategoriesToStorage(freshCatalog);
+
+      const freshClusters = clusterResult.status === 'fulfilled' ? clusterResult.value : null;
+      if (Array.isArray(freshClusters)) {
+        setClusters(freshClusters);
+        saveClustersToStorage(freshClusters);
+      } else if (isSupabaseConfigured()) {
+        setClusters(loadSavedClusters());
+      }
+      const freshBuildings = buildingResult.status === 'fulfilled' ? buildingResult.value : null;
+      if (Array.isArray(freshBuildings)) {
+        setBuildings(freshBuildings);
+        saveBuildingsToStorage(freshBuildings);
+      } else if (isSupabaseConfigured()) {
+        setBuildings(loadSavedBuildings());
+      }
+      const freshUnits = flatResult.status === 'fulfilled' ? flatResult.value : null;
+      if (Array.isArray(freshUnits)) {
+        setUnits(freshUnits);
+        saveUnitsToStorage(freshUnits);
+      } else if (isSupabaseConfigured()) {
+        setUnits([]);
+        saveUnitsToStorage([]);
+      }
+    });
+    return () => { active = false; };
+  }, [showCreateModal]);
 
   // Sync jobs to localStorage & Supabase & Telegram
   const handleUpdateJob = async (updatedJob, options = {}) => {
@@ -422,6 +772,10 @@ export default function FacilitiesConsole({
   };
 
   const handleCreateJob = async (newJob, options = { notifyViaTelegram: true }) => {
+    if (!hasFacilityPermission(activeRole, 'CREATE_JOB')) {
+      onShowToast?.('Only Admin, Facilities Manager, or Coordinator can create a new work order.', 'error');
+      return;
+    }
     // 1. Optimistic local update
     setJobs((prev) => {
       const next = [newJob, ...prev];
@@ -436,8 +790,8 @@ export default function FacilitiesConsole({
       if (res?.success) {
         onShowToast?.(`Work order ${newJob.jobNo} saved to database & dispatched`, 'success');
       } else {
-        console.warn('Supabase job insert issue:', res?.error);
-        onShowToast?.(`Job saved locally. DB Sync: ${res?.error || 'Check database'}`, 'warning');
+        console.error('Supabase job insert failed:', res?.error);
+        onShowToast?.(`DB Sync failed: ${res?.error || 'Check Supabase jobs table / RLS'}`, 'error');
       }
     } catch (err) {
       console.error('Job sync error:', err);
@@ -478,9 +832,17 @@ export default function FacilitiesConsole({
 
   const handleDeleteJob = async (job) => {
     if (!job) return;
-    const confirmDelete = window.confirm(
-      `Are you sure you want to delete Work Order ${job.jobNo} (${job.problemName || job.servicesDetail})?\n\nThis will permanently delete it from both the console and the Supabase database.`
-    );
+    if (!hasFacilityPermission(activeRole, 'CREATE_JOB')) {
+      onShowToast?.('Only Facilities Managers or Coordinators can delete work orders.', 'warning');
+      return;
+    }
+    const confirmDelete = await confirm({
+      title: 'Delete work order?',
+      message: `Delete Work Order ${job.jobNo} (${job.problemName || job.servicesDetail})? This permanently removes it from the console and Supabase database.`,
+      confirmText: 'Delete work order',
+      variant: 'danger',
+      icon: 'trash',
+    });
     if (!confirmDelete) return;
 
     // 1. Optimistic removal
@@ -509,6 +871,10 @@ export default function FacilitiesConsole({
   };
 
   const handleStartEdit = (job) => {
+    if (!hasFacilityPermission(activeRole, 'CREATE_JOB')) {
+      onShowToast?.('Your role can update assigned work progress, but cannot edit the work order details.', 'warning');
+      return;
+    }
     setEditingJob(job);
     setShowCreateModal(true);
   };
@@ -556,92 +922,82 @@ export default function FacilitiesConsole({
     saveCommonAreasToStorage(updated);
   };
 
-  // Dynamic Team Handlers
-  const handleUpdateSupervisors = (updated) => {
-    setSupervisors(updated);
-    saveSupervisorsToStorage(updated);
-  };
-
-  const handleUpdateCoworkers = (updated) => {
-    setCoworkers(updated);
-    saveCoworkersToStorage(updated);
-  };
-
   const handleUpdateClients = async (updated) => {
-    const prevIds = new Set(clients.map((c) => String(c.id)));
-    const nextIds = new Set(updated.map((c) => String(c.id)));
+    const changedClients = updated.filter((item) => {
+      const previous = clients.find((client) => String(client.id) === String(item.id));
+      return !previous || JSON.stringify(previous) !== JSON.stringify(item);
+    });
+    const nextIds = new Set(updated.map((client) => String(client.id)));
+    const removedClients = clients.filter((client) => !nextIds.has(String(client.id)));
+
+    const results = await Promise.all([
+      ...changedClients.map((client) => syncClientToSupabase(client)),
+      ...removedClients.map((client) => deleteClientFromSupabase(client.id)),
+    ]);
+    const failure = results.find((result) => !result?.success && !result?.localOnly);
+    if (failure) {
+      return { success: false, error: failure.error || 'Supabase could not sync the client directory.' };
+    }
+
     setClients(updated);
     saveClientsToStorage(updated);
-
-    // Sync added / edited clients to Supabase
-    for (const item of updated) {
-      const prev = clients.find((c) => String(c.id) === String(item.id));
-      if (!prev || JSON.stringify(prev) !== JSON.stringify(item)) {
-        syncClientToSupabase(item).catch(() => {});
-      }
-    }
-    // Delete removed clients from Supabase
-    for (const id of prevIds) {
-      if (!nextIds.has(id)) {
-        deleteClientFromSupabase(id).catch(() => {});
-      }
-    }
+    return {
+      success: true,
+      localOnly: results.some((result) => result?.localOnly),
+    };
   };
 
-  const handleRefreshUserRoles = async () => {
+  const handleUpdateComplaintCategories = (updated) => {
+    setComplaintCategories(updated);
+    saveComplaintCategoriesToStorage(updated);
+  };
+
+  const handleRefreshComplaintCatalog = async () => {
     setIsSyncing(true);
     try {
-      const res = await fetchUserRolesFromSupabase();
-      if (res) {
-        setSupervisors(res.supervisors || []);
-        saveSupervisorsToStorage(res.supervisors || []);
-        setCoworkers(res.coworkers || []);
-        saveCoworkersToStorage(res.coworkers || []);
-        onShowToast?.(
-          `Loaded ${res.supervisors?.length || 0} supervisors & ${res.coworkers?.length || 0} technicians directly from database`,
-          'success'
-        );
+      const catalog = await fetchComplaintCatalogFromSupabase();
+      if (Array.isArray(catalog)) {
+        setComplaintCategories(catalog);
+        saveComplaintCategoriesToStorage(catalog);
+        onShowToast?.(`Loaded ${catalog.length} complaint categories from database`, 'success');
       } else {
-        onShowToast?.('Could not load from user_roles in Supabase', 'error');
+        onShowToast?.('Could not fetch complaint categories from Supabase', 'error');
       }
     } catch (e) {
-      onShowToast?.('Failed to fetch from user_roles', 'error');
+      onShowToast?.('Failed to fetch complaint categories', 'error');
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // KPI Calculations
+  useEffect(() => {
+    if (selectedJob && !canViewAllJobs && !isJobAssignedToUser(selectedJob, currentUser)) {
+      setSelectedJob(null);
+    }
+  }, [selectedJob, canViewAllJobs, currentUser]);
+
+  // KPI Calculations use the same role-filtered work orders as the job lists.
   const stats = useMemo(() => {
-    const total = jobs.length;
-    const active = jobs.filter((j) =>
+    const total = visibleJobs.length;
+    const active = visibleJobs.filter((j) =>
       ['TRAVEL_STARTED', 'ARRIVED', 'WORK_IN_PROGRESS'].includes(j.status)
     ).length;
-    const onHold = jobs.filter((j) =>
+    const onHold = visibleJobs.filter((j) =>
       ['ON_HOLD', 'NEED_QUOTATION', 'NEED_MATERIALS'].includes(j.status)
     ).length;
-    const underReview = jobs.filter((j) => j.status === 'UNDER_REVIEW').length;
-    const pendingApproval = jobs.filter((j) =>
-      ['ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(j.status)
+    const underReview = visibleJobs.filter((j) => j.status === 'UNDER_REVIEW').length;
+    const pendingApproval = visibleJobs.filter((j) =>
+      ['UNDER_REVIEW', 'ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(j.status)
     ).length;
-    const closed = jobs.filter((j) => ['CLOSED', 'COMPLETED', 'HANDOVER_COMPLETED'].includes(j.status)).length;
-    const cancelled = jobs.filter((j) => j.status === 'CANCELLED').length;
-    const quotationsCount = jobs.filter((j) => j.quotation).length;
+    const closed = visibleJobs.filter((j) => ['CLOSED', 'COMPLETED', 'HANDOVER_COMPLETED'].includes(j.status)).length;
+    const cancelled = visibleJobs.filter((j) => j.status === 'CANCELLED').length;
+    const quotationsCount = visibleJobs.filter((j) => j.quotation).length;
     return { total, active, onHold, underReview, pendingApproval, closed, cancelled, quotationsCount };
-  }, [jobs]);
+  }, [visibleJobs]);
 
   // Filtered jobs
   const filteredJobs = useMemo(() => {
-    return jobs.filter((j) => {
-      // Role filter for Coworker (Tech)
-      if (activeRole === 'COWORKER') {
-        const isAssigned = (j.assignedCoworkers || []).some((cw) =>
-          (cw.name || cw).toLowerCase().includes('masmi') ||
-          (cw.name || cw).toLowerCase().includes('inus')
-        ) || (j.dear && j.dear.toLowerCase().includes('masmi'));
-        if (!isAssigned && statusFilter === 'MY_TASKS') return false;
-      }
-
+    return visibleJobs.filter((j) => {
       // Status filter
       if (statusFilter !== 'ALL') {
         if (statusFilter === 'ACTIVE') {
@@ -651,7 +1007,7 @@ export default function FacilitiesConsole({
         } else if (statusFilter === 'UNDER_REVIEW') {
           if (j.status !== 'UNDER_REVIEW') return false;
         } else if (statusFilter === 'APPROVALS') {
-          if (!['ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(j.status)) return false;
+          if (!['UNDER_REVIEW', 'ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(j.status)) return false;
         } else if (statusFilter === 'NEW') {
           if (j.status !== 'NEW') return false;
         } else if (statusFilter === 'CLOSED') {
@@ -691,9 +1047,8 @@ export default function FacilitiesConsole({
 
       return true;
     });
-  }, [jobs, activeRole, statusFilter, clusterFilter, priorityFilter, searchQuery]);
+  }, [visibleJobs, statusFilter, clusterFilter, priorityFilter, searchQuery]);
 
-  const currentRoleMeta = FACILITY_ROLES[activeRole] || FACILITY_ROLES.ADMIN;
 
   // Dedicated Full-Page View: Create / Edit Work Order
   if (showCreateModal) {
@@ -702,6 +1057,7 @@ export default function FacilitiesConsole({
         <div className="max-w-5xl mx-auto">
           <CreateJobModal
             activeRole={activeRole}
+            currentUser={currentUser}
             initialJob={editingJob}
             onClose={() => {
               setShowCreateModal(false);
@@ -710,7 +1066,8 @@ export default function FacilitiesConsole({
             onCreateJob={handleCreateJob}
             onUpdateJob={handleUpdateJob}
             onShowToast={onShowToast}
-            existingJobsCount={jobs.length}
+            complaintCategories={complaintCategories}
+            existingJobsCount={visibleJobs.length}
             clusters={clusters}
             buildings={buildings}
             units={units}
@@ -739,11 +1096,15 @@ export default function FacilitiesConsole({
             onEditJob={handleStartEdit}
             onDeleteJob={handleDeleteJob}
             onOpenQuotation={(j) => {
+              if (!hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')) {
+                onShowToast?.('Quotations can only be managed by Facilities Manager or Coordinators.', 'warning');
+                return;
+              }
               setSelectedJob(null);
               setQuotationJob(j);
             }}
           />
-          {quotationJob && (
+          {quotationJob && hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS') && (
             <QuotationModal
               job={quotationJob}
               activeRole={activeRole}
@@ -780,27 +1141,6 @@ export default function FacilitiesConsole({
           </div>
         </div>
 
-        {/* Right side: Role Switcher */}
-        <div className="flex items-center gap-3 flex-wrap">
-          {/* Persona / Role Selector */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700">
-            <UserCheck className="w-4 h-4 text-neutral-500" />
-            <div className="text-left">
-              <span className="text-[10px] text-neutral-400 block font-mono leading-none">Console Persona:</span>
-              <select
-                value={activeRole}
-                onChange={(e) => handleRoleChange(e.target.value)}
-                className="bg-transparent text-xs font-bold text-neutral-900 dark:text-white focus:outline-none cursor-pointer"
-              >
-                {Object.values(FACILITY_ROLES).map((r) => (
-                  <option key={r.id} value={r.id} className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white">
-                    {r.name} ({r.badge})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
       </div>
 
       {/* 2. Top Stats Bar */}
@@ -884,18 +1224,20 @@ export default function FacilitiesConsole({
           )}
           <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl divide-y divide-neutral-200 dark:divide-neutral-800 overflow-hidden shadow-xs">
             {[
-              { id: 'jobs', label: 'Live Jobs & Work Orders Board', sub: `${jobs.length} work orders`, icon: Wrench, color: 'text-blue-600 bg-blue-500/10' },
-              { id: 'handover', label: 'Handover & Takeover', sub: 'AI Photo & Voice Snag Automation', icon: FileSpreadsheet, color: 'text-indigo-600 bg-indigo-500/10' },
-              { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', sub: `${stats.pendingApproval} pending review`, icon: ShieldCheck, color: 'text-purple-600 bg-purple-500/10' },
-              { id: 'quotations', label: 'Quotations Studio', sub: `${stats.quotationsCount} quotations`, icon: FileText, color: 'text-emerald-600 bg-emerald-500/10' },
+              { id: 'jobs', label: 'Live Jobs & Work Orders Board', sub: `${stats.total} work orders`, icon: Wrench, color: 'text-blue-600 bg-blue-500/10' },
+              ...(!isTechnician ? [
+                { id: 'handover', label: 'Handover & Takeover', sub: 'AI Photo & Voice Snag Automation', icon: FileSpreadsheet, color: 'text-indigo-600 bg-indigo-500/10' },
+                { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', sub: `${stats.pendingApproval} pending review`, icon: ShieldCheck, color: 'text-purple-600 bg-purple-500/10' },
+              ] : []),
+              ...(hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')
+                ? [{ id: 'quotations', label: 'Quotations Studio', sub: `${stats.quotationsCount} quotations`, icon: FileText, color: 'text-emerald-600 bg-emerald-500/10' }]
+                : []),
               ...(hasFacilityPermission(activeRole, 'MANAGE_SITES')
                 ? [
                   { id: 'locations', label: 'Clusters & Buildings Directory', sub: `${buildings.length} buildings`, icon: MapPin, color: 'text-amber-600 bg-amber-500/10' },
                   { id: 'clients', label: 'Clients Directory', sub: `${clients.length} clients`, icon: Building2, color: 'text-sky-600 bg-sky-500/10' },
+                  { id: 'categories', label: 'Complaint Categories', sub: `${complaintCategories.length} categories`, icon: Tag, color: 'text-teal-600 bg-teal-500/10' },
                 ]
-                : []),
-              ...(hasFacilityPermission(activeRole, 'MANAGE_ROLES')
-                ? [{ id: 'team', label: 'Supervisors & Technicians Roster', sub: `${supervisors.length + coworkers.length} members`, icon: Users, color: 'text-rose-600 bg-rose-500/10' }]
                 : []),
             ].map((item) => {
               const Icon = item.icon;
@@ -951,18 +1293,20 @@ export default function FacilitiesConsole({
       <div className="hidden md:flex px-6 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 items-center justify-between shrink-0 overflow-x-auto">
         <div className="flex items-center gap-6 text-xs font-semibold">
           {[
-            { id: 'jobs', label: 'Live Jobs & Work Orders Board', count: jobs.length },
-            { id: 'handover', label: 'Handover & Takeover', count: 'AI' },
-            { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', count: stats.pendingApproval },
-            { id: 'quotations', label: 'Quotations Studio', count: stats.quotationsCount },
+            { id: 'jobs', label: 'Live Jobs & Work Orders Board', count: stats.total },
+            ...(!isTechnician ? [
+              { id: 'handover', label: 'Handover & Takeover', count: 'AI' },
+              { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', count: stats.pendingApproval },
+            ] : []),
+            ...(hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')
+              ? [{ id: 'quotations', label: 'Quotations Studio', count: stats.quotationsCount }]
+              : []),
             ...(hasFacilityPermission(activeRole, 'MANAGE_SITES')
               ? [
                 { id: 'locations', label: 'Clusters & Buildings Directory', count: buildings.length },
                 { id: 'clients', label: 'Clients Directory', count: clients.length },
+                { id: 'categories', label: 'Complaint Categories', count: complaintCategories.length },
               ]
-              : []),
-            ...(hasFacilityPermission(activeRole, 'MANAGE_ROLES')
-              ? [{ id: 'team', label: 'Supervisors & Technicians Roster', count: supervisors.length + coworkers.length }]
               : []),
           ].map((tab) => {
             const isActive = consoleTab === tab.id && !selectedJob && !showCreateModal;
@@ -995,20 +1339,7 @@ export default function FacilitiesConsole({
         </div>
       </div>
 
-      {/* 4. Active Role Context Banner */}
-      <div className="px-3 sm:px-6 py-2 bg-neutral-50 dark:bg-neutral-900/60 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-xs text-neutral-500 shrink-0">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-neutral-700 dark:text-neutral-300">
-            {currentRoleMeta.name}:
-          </span>
-          <span>{currentRoleMeta.description}</span>
-        </div>
-        <span className="font-mono text-[11px] text-neutral-400 hidden sm:inline">
-          Console Mode: Web Application Console (Direct RPC / Local / Supabase Sync)
-        </span>
-      </div>
-
-      {/* 5. Main Body Views */}
+      {/* 4. Main Body Views */}
       <div className={`${mobileSectionOpen ? 'block' : 'hidden md:block'} md:flex-1 md:overflow-y-auto p-3 sm:p-6 space-y-4`}>
 
         {/* ================= VIEW 1: JOBS BOARD ================= */}
@@ -1032,7 +1363,7 @@ export default function FacilitiesConsole({
                       const res = await exportSnagReportToExcel(filteredJobs, {
                         onlyCompleted: false,
                         clientName: selectedClientObj?.name || (clientFilter !== 'ALL' ? clientFilter : ''),
-                        managedBy: selectedClientObj?.managedBy || selectedClientObj?.name || '',
+                        managedBy: selectedClientObj?.name || '',
                       });
                       if (res?.success) {
                         onShowToast?.(
@@ -1260,7 +1591,7 @@ export default function FacilitiesConsole({
                 })
               ) : (
                 <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-8 text-center text-xs text-neutral-500">
-                  {jobs.length === 0 ? 'No Work Orders Found.' : 'No work orders match the current filter.'}
+                  {visibleJobs.length === 0 ? 'No Work Orders Found.' : 'No work orders match the current filter.'}
                 </div>
               )}
             </div>
@@ -1417,17 +1748,19 @@ export default function FacilitiesConsole({
                           <Layers className="w-10 h-10 text-neutral-300 dark:text-neutral-700" />
                           <div className="space-y-1">
                             <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
-                              {jobs.length === 0
+                              {visibleJobs.length === 0
                                 ? 'No Work Orders Found in Database'
                                 : 'No work orders match the current filter'}
                             </p>
                             <p className="text-xs text-neutral-500 max-w-sm">
-                              {jobs.length === 0
-                                ? 'Your Supabase "jobs" table has 0 records. Click below to create a new work order directly in the database.'
+                              {visibleJobs.length === 0
+                                ? (hasFacilityPermission(activeRole, 'CREATE_JOB')
+                                  ? 'Your Supabase "jobs" table has 0 records. Click below to create a new work order directly in the database.'
+                                  : 'No work orders have been assigned yet.')
                                 : 'Try adjusting or clearing your search, status, or priority filters.'}
                             </p>
                           </div>
-                          {jobs.length === 0 && (
+                          {visibleJobs.length === 0 && hasFacilityPermission(activeRole, 'CREATE_JOB') && (
                             <button
                               onClick={() => {
                                 setEditingJob(null);
@@ -1450,7 +1783,7 @@ export default function FacilitiesConsole({
         )}
 
         {/* ================= VIEW 2: MULTI-TIER APPROVALS PIPELINE ================= */}
-        {consoleTab === 'approvals' && (
+        {consoleTab === 'approvals' && !isTechnician && (
           <div className="space-y-4">
             <div className="p-4 rounded-xl bg-purple-500/5 border border-purple-500/20 text-xs text-purple-900 dark:text-purple-300 space-y-1">
               <h3 className="font-bold flex items-center gap-1.5">
@@ -1458,23 +1791,23 @@ export default function FacilitiesConsole({
                 <span>Multi-Tier Quality Assurance Pipeline</span>
               </h3>
               <p className="opacity-90">
-                Jobs progress sequentially: <strong>1. Engineer Verification</strong> ➔ <strong>2. Coordinator Review</strong> ➔ <strong>3. Manager Quality Approval</strong> ➔ <strong>4. Final Cross-Check & Handover Closure</strong>.
+                Jobs progress sequentially: <strong>1. Technician sent</strong> ➔ <strong>2. Site engineer / supervisor review</strong> ➔ <strong>3. Manager / job coordinator review and close</strong>.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              {/* Column 1: Engineer Verification */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Stage 1: Technician Sent */}
               <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-3">
                 <div className="flex items-center justify-between pb-2 border-b border-neutral-200 dark:border-neutral-800">
-                  <span className="font-bold text-xs text-neutral-900 dark:text-white font-mono">
-                    1. Engineer Verification
+                    <span className="font-bold text-xs text-neutral-900 dark:text-white font-mono">
+                    1. Technician Sent
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/10 text-violet-600 dark:text-violet-400">
-                    {jobs.filter((j) => j.status === 'ENGINEER_VERIFICATION').length}
+                    {visibleJobs.filter((j) => j.status === 'UNDER_REVIEW').length}
                   </span>
                 </div>
                 <div className="space-y-2">
-                  {jobs.filter((j) => j.status === 'ENGINEER_VERIFICATION').map((j) => (
+                  {visibleJobs.filter((j) => j.status === 'UNDER_REVIEW').map((j) => (
                     <div
                       key={j.id}
                       onClick={() => setSelectedJob(j)}
@@ -1494,18 +1827,49 @@ export default function FacilitiesConsole({
                 </div>
               </div>
 
-              {/* Column 2: Coordinator Review */}
+              {/* Stage 2: Site Engineer / Supervisor Review */}
               <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-3">
                 <div className="flex items-center justify-between pb-2 border-b border-neutral-200 dark:border-neutral-800">
                   <span className="font-bold text-xs text-neutral-900 dark:text-white font-mono">
-                    2. Coordinator Review
+                    2. Site Engineer / Supervisor Review
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400">
-                    {jobs.filter((j) => j.status === 'COORDINATOR_REVIEW').length}
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/10 text-violet-600 dark:text-violet-400">
+                    {visibleJobs.filter((j) => j.status === 'ENGINEER_VERIFICATION').length}
                   </span>
                 </div>
                 <div className="space-y-2">
-                  {jobs.filter((j) => j.status === 'COORDINATOR_REVIEW').map((j) => (
+                  {visibleJobs.filter((j) => j.status === 'ENGINEER_VERIFICATION').map((j) => (
+                    <div
+                      key={j.id}
+                      onClick={() => setSelectedJob(j)}
+                      className="p-3 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 hover:border-violet-500 cursor-pointer transition-all space-y-1 text-xs"
+                    >
+                      <span className="font-bold text-neutral-900 dark:text-white block font-mono">
+                        {j.jobNo}
+                      </span>
+                      <p className="text-[11px] text-neutral-600 dark:text-neutral-300 font-medium">
+                        {j.building} ({j.flatNumber})
+                      </p>
+                      <p className="text-[11px] text-neutral-400 truncate">
+                        {j.problemName}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Stage 3: Manager / Job Coordinator Review and Closure */}
+              <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-neutral-200 dark:border-neutral-800">
+                  <span className="font-bold text-xs text-neutral-900 dark:text-white font-mono">
+                    3. Manager / Job Coordinator Review & Close
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                    {visibleJobs.filter((j) => ['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'].includes(j.status)).length}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {visibleJobs.filter((j) => ['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'].includes(j.status)).map((j) => (
                     <div
                       key={j.id}
                       onClick={() => setSelectedJob(j)}
@@ -1525,73 +1889,12 @@ export default function FacilitiesConsole({
                 </div>
               </div>
 
-              {/* Column 3: Manager Approval */}
-              <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-neutral-200 dark:border-neutral-800">
-                  <span className="font-bold text-xs text-neutral-900 dark:text-white font-mono">
-                    3. Manager Approval
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                    {jobs.filter((j) => j.status === 'MANAGER_APPROVAL').length}
-                  </span>
-                </div>
-                <div className="space-y-2">
-                  {jobs.filter((j) => j.status === 'MANAGER_APPROVAL').map((j) => (
-                    <div
-                      key={j.id}
-                      onClick={() => setSelectedJob(j)}
-                      className="p-3 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 hover:border-blue-500 cursor-pointer transition-all space-y-1 text-xs"
-                    >
-                      <span className="font-bold text-neutral-900 dark:text-white block font-mono">
-                        {j.jobNo}
-                      </span>
-                      <p className="text-[11px] text-neutral-600 dark:text-neutral-300 font-medium">
-                        {j.building} ({j.flatNumber})
-                      </p>
-                      <p className="text-[11px] text-neutral-400 truncate">
-                        {j.problemName}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Column 4: Final Cross-Check & Handover */}
-              <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-neutral-200 dark:border-neutral-800">
-                  <span className="font-bold text-xs text-neutral-900 dark:text-white font-mono">
-                    4. Final Cross-Check
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                    {jobs.filter((j) => j.status === 'FINAL_CROSS_CHECK').length}
-                  </span>
-                </div>
-                <div className="space-y-2">
-                  {jobs.filter((j) => j.status === 'FINAL_CROSS_CHECK').map((j) => (
-                    <div
-                      key={j.id}
-                      onClick={() => setSelectedJob(j)}
-                      className="p-3 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 hover:border-emerald-500 cursor-pointer transition-all space-y-1 text-xs"
-                    >
-                      <span className="font-bold text-neutral-900 dark:text-white block font-mono">
-                        {j.jobNo}
-                      </span>
-                      <p className="text-[11px] text-neutral-600 dark:text-neutral-300 font-medium">
-                        {j.building} ({j.flatNumber})
-                      </p>
-                      <p className="text-[11px] text-neutral-400 truncate">
-                        Ready for final handover stamp
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
             </div>
           </div>
         )}
 
         {/* ================= VIEW 3: QUOTATIONS STUDIO ================= */}
-        {consoleTab === 'quotations' && (
+        {consoleTab === 'quotations' && hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS') && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -1605,7 +1908,7 @@ export default function FacilitiesConsole({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {jobs.filter((j) => j.quotation).map((j) => (
+              {visibleJobs.filter((j) => j.quotation).map((j) => (
                 <div
                   key={j.id}
                   className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-3 shadow-sm text-xs"
@@ -1669,6 +1972,7 @@ export default function FacilitiesConsole({
             clusters={clusters}
             buildings={buildings}
             units={units}
+            clients={clients}
             commonAreas={commonAreas}
             supervisors={supervisors}
             onUpdateClusters={handleUpdateClusters}
@@ -1689,24 +1993,27 @@ export default function FacilitiesConsole({
           />
         )}
 
-        {/* ================= VIEW 6: SUPERVISORS & TECHNICIANS ================= */}
-        {consoleTab === 'team' && (
-          <TeamRosterManager
+        {/* ================= VIEW 6: HANDOVER & TAKEOVER ================= */}
+        {consoleTab === 'handover' && !isTechnician && (
+          <HandoverTakeoverManager
+            clients={clients}
             supervisors={supervisors}
-            coworkers={coworkers}
-            onUpdateSupervisors={handleUpdateSupervisors}
-            onUpdateCoworkers={handleUpdateCoworkers}
-            onRefreshFromSupabase={handleRefreshUserRoles}
+            clusters={clusters}
+            buildings={buildings}
+            complaintCategories={complaintCategories}
+            activeRole={activeRole}
+            onUpdateComplaintCategories={handleUpdateComplaintCategories}
+            isLoading={isSyncing}
             onShowToast={onShowToast}
           />
         )}
 
-        {/* ================= VIEW 7: HANDOVER & TAKEOVER ================= */}
-        {consoleTab === 'handover' && (
-          <HandoverTakeoverManager
-            clients={clients}
-            supervisors={supervisors}
-            buildings={buildings}
+        {/* ================= VIEW 7: COMPLAINT CATEGORIES & SUBCATEGORIES ================= */}
+        {consoleTab === 'categories' && (
+          <ComplaintCatalogManager
+            categories={complaintCategories}
+            onUpdateCategories={handleUpdateComplaintCategories}
+            onRefreshFromSupabase={handleRefreshComplaintCatalog}
             onShowToast={onShowToast}
           />
         )}
@@ -1714,7 +2021,7 @@ export default function FacilitiesConsole({
       </div>
 
       {/* Modals */}
-      {quotationJob && (
+      {quotationJob && hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS') && (
         <QuotationModal
           job={quotationJob}
           activeRole={activeRole}
@@ -1722,6 +2029,7 @@ export default function FacilitiesConsole({
           onSaveQuotation={handleSaveQuotation}
         />
       )}
+      {dialog}
 
     </div>
   );

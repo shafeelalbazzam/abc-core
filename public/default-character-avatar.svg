@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Default profile character">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d1fae5" />
+      <stop offset="1" stop-color="#bfdbfe" />
+    </linearGradient>
+    <linearGradient id="shirt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#059669" />
+      <stop offset="1" stop-color="#0f766e" />
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="63" fill="url(#background)" />
+  <path d="M20 116c3-23 20-36 44-36s41 13 44 36v12H20z" fill="url(#shirt)" />
+  <path d="M50 76h28v19c-7 8-21 8-28 0z" fill="#d99168" />
+  <ellipse cx="64" cy="52" rx="27" ry="31" fill="#f2b98f" />
+  <path d="M37 51c-3-24 9-38 29-38 19 0 30 13 26 38-4-4-7-10-8-17-10 8-26 11-46 10z" fill="#334155" />
+  <path d="M41 44c3-15 13-22 25-22 13 0 21 7 24 20-9-3-17-8-23-14-6 8-15 13-26 16z" fill="#334155" />
+  <ellipse cx="54" cy="54" rx="2.2" ry="2.8" fill="#263238" />
+  <ellipse cx="74" cy="54" rx="2.2" ry="2.8" fill="#263238" />
+  <path d="M57 67c4 4 10 4 14 0" fill="none" stroke="#9a4f48" stroke-width="2.5" stroke-linecap="round" />
+  <path d="M45 91l19 15 19-15" fill="none" stroke="#ecfdf5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="64" cy="64" r="61.5" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="3" />
+</svg>

@@ -1,6 +1,7 @@
 // Al Bazzam Facilities & Field Operations Data Service
 // Built for Web Application Enterprise Console (Converted from NestJS/Telegram backend)
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
+import { saveAppSettingToSupabase } from './supabaseService';
 
 export const FACILITY_ROLES = {
   GROUP_CREATOR: {
@@ -29,7 +30,7 @@ export const FACILITY_ROLES = {
     name: 'Operations Coordinator',
     badge: 'COORDINATOR',
     color: 'amber',
-    description: 'Handles job intake, site/settings administration, engineer assignment, field-update review & manager prep',
+    description: 'Handles job intake, site/settings administration, engineer assignment, verified work review, completion and cancellation',
   },
   ENGINEER: {
     id: 'ENGINEER',
@@ -54,6 +55,87 @@ export function normalizeFacilityRole(role) {
   return FACILITY_ROLES[upper] ? upper : 'ADMIN';
 }
 
+export function facilityRoleForUser(user, isAdmin = false) {
+  if (isAdmin) return 'ADMIN';
+
+  const roleText = [user?.roleTitle, user?.title, user?.role]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ')
+    .trim();
+
+  if (/group creator|owner/.test(roleText)) return 'GROUP_CREATOR';
+  if (/\b(admin|administrator|staff director|super admin|system administrator)\b/.test(roleText)) return 'ADMIN';
+  if (/facilities?.*manager|operations manager|\bmanager\b/.test(roleText)) return 'MANAGER';
+  if (/co.?ordinator|client relations|client support/.test(roleText)) return 'COORDINATOR';
+  if (/site engineer|supervisor/.test(roleText)) return 'ENGINEER';
+  if (/technician|coworker|field tech/.test(roleText)) return 'COWORKER';
+  if (/^it$|it support|it admin/.test(roleText)) return 'ADMIN';
+
+  // Unrecognized staff roles receive the least privileged facilities persona.
+  return 'COWORKER';
+}
+
+const normalizeAssignedValue = (value) => String(value || '').toLowerCase().trim();
+
+export function isJobAssignedToUser(job, user) {
+  if (!job || !user) return false;
+
+  const userIds = new Set([
+    user.id,
+    user.userId,
+    user.user_id,
+    user.authUserId,
+    user.auth_user_id,
+  ].map(normalizeAssignedValue).filter(Boolean));
+  const userEmails = new Set([user.email].map(normalizeAssignedValue).filter(Boolean));
+  const userNames = new Set([user.name, user.fullName, user.username]
+    .map(normalizeAssignedValue)
+    .filter(Boolean));
+
+  const matchesAssignment = (assignment) => {
+    if (assignment === null || assignment === undefined) return false;
+    const entry = typeof assignment === 'object'
+      ? assignment
+      : { name: String(assignment) };
+
+    const assignedIds = [entry.id, entry.userId, entry.user_id, entry.authUserId, entry.auth_user_id]
+      .map(normalizeAssignedValue)
+      .filter(Boolean);
+    if (assignedIds.some((id) => userIds.has(id))) return true;
+
+    const assignedEmails = [entry.email, entry.userEmail, entry.user_email]
+      .map(normalizeAssignedValue)
+      .filter(Boolean);
+    if (assignedEmails.some((email) => userEmails.has(email))) return true;
+
+    const assignedNames = [entry.name, entry.fullName, entry.username]
+      .map(normalizeAssignedValue)
+      .filter(Boolean);
+    if (assignedNames.some((name) => userNames.has(name))) return true;
+
+    return false;
+  };
+
+  if (matchesAssignment({
+    id: job.engineerId || job.supervisorId || job.supervisor_id,
+    userId: job.engineerUserId || job.supervisorUserId,
+    email: job.engineerEmail || job.supervisorEmail,
+    name: job.engineerName || job.supervisorName,
+  })) return true;
+
+  const assignedCoworkers = Array.isArray(job.assignedCoworkers) ? job.assignedCoworkers : [];
+  if (assignedCoworkers.some(matchesAssignment)) return true;
+
+  // Older records sometimes store technician names in the display-only `dear` field.
+  const legacyNames = String(job.dear || '')
+    .split(/\s{2,}|[,;|]/)
+    .map(normalizeAssignedValue)
+    .filter(Boolean);
+  return legacyNames.some((name) => userNames.has(name));
+}
+
 export const TERMINAL_JOB_STATUSES = ['COMPLETED', 'CLOSED', 'CANCELLED', 'HANDOVER_COMPLETED'];
 
 export function isTerminalJobStatus(status) {
@@ -68,19 +150,20 @@ export const FACILITY_PERMISSIONS = {
   VIEW_ALL_JOBS: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
   SCHEDULE_VISIT: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER'],
   ASSIGN_ENGINEER: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
-  ASSIGN_COWORKER: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'ENGINEER'],
+  ASSIGN_COWORKER: ['GROUP_CREATOR', 'ADMIN', 'ENGINEER'],
   UPDATE_STATUS: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'COWORKER'],
-  UPLOAD_PHOTOS: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'ENGINEER', 'COWORKER'],
-  ADD_NOTES: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'ENGINEER'],
-  CAPTURE_SIGNATURE: ['GROUP_CREATOR', 'ADMIN', 'ENGINEER', 'COWORKER'],
+  UPLOAD_PHOTOS: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'COWORKER'],
+  ADD_NOTES: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'COWORKER'],
+  CAPTURE_SIGNATURE: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'COWORKER'],
   SUBMIT_COMPLETION: ['GROUP_CREATOR', 'ADMIN', 'COWORKER'],
   VERIFY_WORK: ['GROUP_CREATOR', 'ADMIN', 'ENGINEER'],
   COORDINATOR_REVIEW: ['GROUP_CREATOR', 'ADMIN', 'COORDINATOR'],
-  APPROVE_CLOSE_JOB: ['GROUP_CREATOR', 'ADMIN', 'MANAGER'],
-  CANCEL_JOB: ['GROUP_CREATOR', 'ADMIN', 'MANAGER'],
-  REQUEST_QUOTATION: ['GROUP_CREATOR', 'ADMIN', 'ENGINEER', 'COWORKER'],
-  PREPARE_QUOTATION: ['GROUP_CREATOR', 'ADMIN', 'ENGINEER'],
-  APPROVE_QUOTATION: ['GROUP_CREATOR', 'ADMIN', 'MANAGER'],
+  APPROVE_CLOSE_JOB: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
+  CANCEL_JOB: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
+  REQUEST_QUOTATION: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
+  PREPARE_QUOTATION: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
+  APPROVE_QUOTATION: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
+  MANAGE_QUOTATIONS: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
   MANAGE_SITES: ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'],
   MANAGE_ROLES: ['GROUP_CREATOR', 'ADMIN'],
 };
@@ -120,17 +203,17 @@ export const JOB_STATUSES = [
   { id: 'WORK_IN_PROGRESS', label: 'In Progress', color: 'orange', stage: 'execution' },
   // Intermediate / Holds & Reviews
   { id: 'ON_HOLD', label: 'On Hold', color: 'rose', stage: 'hold' },
-  { id: 'UNDER_REVIEW', label: 'Under Review', color: 'indigo', stage: 'review' },
+  { id: 'UNDER_REVIEW', label: '1. Technician Sent â€” Awaiting Review', color: 'indigo', stage: 'review' },
   { id: 'NEED_QUOTATION', label: 'Quotation Required', color: 'purple', stage: 'hold' },
   { id: 'NEED_MATERIALS', label: 'Parts / Materials Needed', color: 'rose', stage: 'hold' },
   { id: 'RESCHEDULED', label: 'Rescheduled', color: 'yellow', stage: 'scheduling' },
   // Quality Assurance & Multi-Tier Approvals (Completion Lifecycle)
   { id: 'WORK_COMPLETED', label: 'Work Finished by Tech', color: 'teal', stage: 'approval' },
   { id: 'VERIFIED', label: 'Engineer Verified', color: 'violet', stage: 'approval' },
-  { id: 'ENGINEER_VERIFICATION', label: '1. Supervisor Inspection', color: 'violet', stage: 'approval' },
-  { id: 'COORDINATOR_REVIEW', label: '2. Coordinator Review', color: 'sky', stage: 'approval' },
-  { id: 'MANAGER_APPROVAL', label: '3. Manager Approval', color: 'blue', stage: 'approval' },
-  { id: 'FINAL_CROSS_CHECK', label: '4. Final Cross-Check', color: 'emerald', stage: 'approval' },
+  { id: 'ENGINEER_VERIFICATION', label: '2. Site Engineer / Supervisor Review', color: 'violet', stage: 'approval' },
+  { id: 'COORDINATOR_REVIEW', label: '3. Manager / Job Coordinator Review & Close', color: 'sky', stage: 'approval' },
+  { id: 'MANAGER_APPROVAL', label: '3. Manager / Job Coordinator Review & Close', color: 'blue', stage: 'approval' },
+  { id: 'FINAL_CROSS_CHECK', label: '3. Manager / Job Coordinator Review & Close', color: 'emerald', stage: 'approval' },
   // Multi-Tier Review Pipeline (Cancellation Lifecycle)
   { id: 'CANCELLATION_INSPECTION', label: 'Cancellation - Supervisor Inspection', color: 'amber', stage: 'cancellation' },
   { id: 'CANCELLATION_REVIEW', label: 'Cancellation - Coordinator / Manager Review', color: 'rose', stage: 'cancellation' },
@@ -138,34 +221,6 @@ export const JOB_STATUSES = [
   { id: 'COMPLETED', label: 'Completed', color: 'emerald', stage: 'closed' },
   { id: 'CLOSED', label: 'Completed / Closed', color: 'emerald', stage: 'closed' },
   { id: 'CANCELLED', label: 'Cancelled', color: 'neutral', stage: 'closed' },
-];
-
-export const MOCK_CLUSTERS = [
-  { id: 'cluster_1', name: 'Cluster 1 - Deira & Falcon Bay', code: 'CL-01', isActive: true },
-  { id: 'cluster_2', name: 'Cluster 2 - Palm Jumeirah & Marina', code: 'CL-02', isActive: true },
-  { id: 'cluster_3', name: 'Cluster 3 - Downtown & Business Bay', code: 'CL-03', isActive: true },
-  { id: 'cluster_4', name: 'Cluster 4 - Dubai Creek & Cultural', code: 'CL-04', isActive: true },
-];
-
-export const MOCK_BUILDINGS = [
-  { id: 'b_p528', clusterId: 'cluster_2', buildingNumber: 'P/528', name: 'Tower Palm 5', supervisorId: 'sup_1', supervisorName: 'Eng. Tariq Mansoor' },
-  { id: 'b_p529', clusterId: 'cluster_2', buildingNumber: 'P/529', name: 'Tower Palm 6', supervisorId: 'sup_1', supervisorName: 'Eng. Tariq Mansoor' },
-  { id: 'b_p530', clusterId: 'cluster_2', buildingNumber: 'P/530', name: 'Tower Palm 7', supervisorId: 'sup_2', supervisorName: 'Rajesh Kumar' },
-  { id: 'b_p24', clusterId: 'cluster_2', buildingNumber: 'P/24', name: 'Tower Marina 2', supervisorId: 'sup_2', supervisorName: 'Rajesh Kumar' },
-  { id: 'b_p25', clusterId: 'cluster_2', buildingNumber: 'P/25', name: 'Tower Marina 3', supervisorId: 'sup_3', supervisorName: 'Mohammed Ali' },
-  { id: 'b_c101', clusterId: 'cluster_3', buildingNumber: 'C/101', name: 'Downtown Heights 1', supervisorId: 'sup_3', supervisorName: 'Mohammed Ali' },
-  { id: 'b_d201', clusterId: 'cluster_4', buildingNumber: 'D/201', name: 'Creek Residence 1', supervisorId: 'sup_4', supervisorName: 'David Miller' },
-  { id: 'b_f101', clusterId: 'cluster_1', buildingNumber: 'F/101', name: 'Falcon Tower A', supervisorId: 'sup_1', supervisorName: 'Eng. Tariq Mansoor' },
-];
-
-export const MOCK_UNITS = [
-  { id: 'u_p528', buildingId: 'b_p528', unitNumber: 'P/528', buildingName: 'Tower Palm 5', clientName: 'Mr. Tariq Al-Mansoor', clientPhone: '+971 50 123 4567', clientEmail: 'tariq.mansoor@al-bazzam.ae', contractType: 'AMC', preferredPortal: 'Call Portal' },
-  { id: 'u_p24', buildingId: 'b_p24', unitNumber: 'P/24', buildingName: 'Tower Marina 2', clientName: 'Mrs. Fatima Al-Zahra', clientPhone: '+971 55 987 6543', clientEmail: 'fatima.zahra@al-bazzam.ae', contractType: 'Work Order', preferredPortal: 'Client Portal' },
-  { id: 'u_p102', buildingId: 'b_p528', unitNumber: 'P/102', buildingName: 'Tower Palm 5', clientName: 'Mr. Khalid Bin Zayed', clientPhone: '+971 52 345 6789', clientEmail: 'khalid.zayed@al-bazzam.ae', contractType: 'AMC', preferredPortal: 'Call Portal' },
-  { id: 'u_p310', buildingId: 'b_p529', unitNumber: 'P/310', buildingName: 'Tower Palm 6', clientName: 'Ms. Sarah Jenkins', clientPhone: '+971 58 765 4321', clientEmail: 'sarah.j@al-bazzam.ae', contractType: 'Work Order', preferredPortal: 'Client Portal' },
-  { id: 'u_p101', buildingId: 'b_f101', unitNumber: 'P/101', buildingName: 'Falcon Tower A', clientName: 'Mr. Saeed Al-Nuaimi', clientPhone: '+971 50 456 7890', clientEmail: 'saeed.nuaimi@al-bazzam.ae', contractType: 'AMC', preferredPortal: 'Call Portal' },
-  { id: 'u_p701', buildingId: 'b_p25', unitNumber: 'P/701', buildingName: 'Tower Marina 3', clientName: 'Mr. Abdullah Hassan', clientPhone: '+971 54 222 3344', clientEmail: 'abdullah.h@al-bazzam.ae', contractType: 'AMC', preferredPortal: 'Call Portal' },
-  { id: 'u_c101_501', buildingId: 'b_c101', unitNumber: 'Suite 501', buildingName: 'Downtown Heights 1', clientName: 'Al-Baraka Real Estate', clientPhone: '+971 56 666 7788', clientEmail: 'ops@baraka.ae', contractType: 'Work Order', preferredPortal: 'Client Portal' },
 ];
 
 export const COMMON_AREA_SECTIONS = [
@@ -181,507 +236,6 @@ export const COMMON_AREA_SECTIONS = [
   'Electrical Sub-Station & Pump Room',
 ];
 
-export const MOCK_COMPLAINT_CATEGORIES = [
-  {
-    id: 'plumbing',
-    name: 'Plumbing & Drainage',
-    icon: 'wrench',
-    problems: [
-      { id: 'leakage', name: 'Washbasin / Pipe Leakage', estimatedCost: 280 },
-      { id: 'replacement', name: 'Valve / Mixer Replacement', estimatedCost: 350 },
-      { id: 'blockage', name: 'Drain Blockage & Overflow', estimatedCost: 200 },
-      { id: 'low_pressure', name: 'Booster Pump / Low Pressure', estimatedCost: 220 },
-    ],
-  },
-  {
-    id: 'electrical',
-    name: 'Electrical & Power Systems',
-    icon: 'zap',
-    problems: [
-      { id: 'breaker', name: 'Main DB / Breaker Tripping', estimatedCost: 250 },
-      { id: 'lighting', name: 'Architectural / Emergency Lighting Fault', estimatedCost: 180 },
-      { id: 'wiring', name: 'Wiring Short Circuit & Insulation', estimatedCost: 320 },
-      { id: 'replacement', name: 'Power Socket / Isolator Replacement', estimatedCost: 150 },
-    ],
-  },
-  {
-    id: 'hvac',
-    name: 'HVAC & Air Conditioning',
-    icon: 'snowflake',
-    problems: [
-      { id: 'not_cooling', name: 'FCU / Split AC Not Cooling', estimatedCost: 450 },
-      { id: 'water_leak', name: 'AC Drain Tray Overflow / Water Leak', estimatedCost: 250 },
-      { id: 'compressor', name: 'Compressor Vibration & Noise', estimatedCost: 650 },
-      { id: 'filter_gas', name: 'Filter Cleaning & R410A Gas Refill', estimatedCost: 300 },
-    ],
-  },
-  {
-    id: 'civil',
-    name: 'Civil, Carpentry & Finishes',
-    icon: 'hammer',
-    problems: [
-      { id: 'door_lock', name: 'Access Door Lock / Handle Repair', estimatedCost: 190 },
-      { id: 'tile_work', name: 'Ceramic Tile / Epoxy Grouting', estimatedCost: 280 },
-      { id: 'paint_touchup', name: 'Wall Plaster & Paint Touch-up', estimatedCost: 220 },
-      { id: 'ceiling', name: 'Gypsum Ceiling Access Panel Fix', estimatedCost: 240 },
-    ],
-  },
-  {
-    id: 'other',
-    name: 'Other (Custom Category)',
-    icon: 'more-horizontal',
-    problems: [
-      { id: 'other_custom', name: 'Other (Custom Issue)', estimatedCost: 150 },
-    ],
-  },
-];
-
-export const MOCK_SUPERVISORS = [
-  { id: 'sup_1', name: 'Eng. Tariq Mansoor', title: 'Lead Operations & Site Engineer', phone: '+971 50 111 2233', email: 'tariq.mansoor@al-bazzam.ae', specialty: 'HVAC & Mechanical Systems', status: 'Available' },
-  { id: 'sup_2', name: 'Rajesh Kumar', title: 'Lead Plumbing & Drainage Supervisor', phone: '+971 52 444 5566', email: 'rajesh.k@al-bazzam.ae', specialty: 'Plumbing & Drainage', status: 'Available' },
-  { id: 'sup_3', name: 'Mohammed Ali', title: 'Senior Electrical Engineer', phone: '+971 54 777 8899', email: 'mohammed.ali@al-bazzam.ae', specialty: 'Electrical & Power Infrastructure', status: 'On Site' },
-  { id: 'sup_4', name: 'David Miller', title: 'Facilities Operations Supervisor', phone: '+971 56 333 9900', email: 'david.m@al-bazzam.ae', specialty: 'Civil & General Maintenance', status: 'Available' },
-];
-
-export const MOCK_COWORKERS = [
-  { id: 'cw_1', name: 'Masmi Khan', phone: '+971 50 112 3344', trade: 'Senior Plumbing Tech', status: 'On Duty' },
-  { id: 'cw_2', name: 'Inus Khan', phone: '+971 55 223 4455', trade: 'General Facilities Tech', status: 'On Duty' },
-  { id: 'cw_3', name: 'Ramesh Kumar', phone: '+971 52 334 5566', trade: 'Electrical & AC Specialist', status: 'On Duty' },
-  { id: 'cw_4', name: 'Suresh Babu', phone: '+971 54 445 6677', trade: 'Civil & Carpentry Tech', status: 'On Duty' },
-];
-
-export const INITIAL_FACILITY_JOBS = [
-  {
-    id: 'ALB-JOB-2026-00001',
-    jobNo: 'ALB-JOB-2026-00001',
-    csrComplaintNo: 'CSR-98421',
-    dear: 'Masmi Khan  Inus Khan',
-    loggedDate: '26/11/2026',
-    priority: 'Critical',
-    priorityDays: 3,
-    clusterId: 'cluster_2',
-    clusterName: 'Cluster 2 - Palm Jumeirah & Marina',
-    buildingId: 'b_p528',
-    buildingNumber: 'P/528',
-    building: 'Tower Palm 5',
-    locationType: 'Flat',
-    flatNumber: 'P/528',
-    complaintType: 'Contractual',
-    complaintSource: 'Client Portal',
-    categoryId: 'plumbing',
-    categoryName: 'Plumbing & Drainage',
-    problemId: 'leakage',
-    problemName: 'Washbasin / Pipe Leakage',
-    servicesDetail: 'Washbasin water pipe leaking beneath cabinet into guest bathroom floor.',
-    contractorNotes: 'Resident requested urgent morning visit before 11 AM.',
-    clientName: 'Mr. Tariq Al-Mansoor',
-    clientPhone: '+971 50 123 4567',
-    clientEmail: 'tariq.mansoor@al-bazzam.ae',
-    coordinatorId: 'coord_1',
-    coordinatorName: 'Fatima Al-Nuaimi (Coordinator)',
-    engineerId: 'sup_1',
-    engineerName: 'Eng. Tariq Mansoor',
-    engineerPhone: '+971 50 111 2233',
-    assignedCoworkers: [MOCK_COWORKERS[0], MOCK_COWORKERS[1]],
-    scheduledVisitDate: '2026-11-26',
-    scheduledVisitTime: '10:00 AM',
-    specialInstructions: 'Bring 1/2-inch braided flex hose and PTFE tape.',
-    status: 'WORK_IN_PROGRESS',
-    beforePhotos: [
-      'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?auto=format&fit=crop&w=600&q=80',
-    ],
-    afterPhotos: [],
-    notes: [
-      'Dispatched Masmi Khan and Inus Khan to site.',
-      'Technician arrived on site at 10:05 AM. Water isolation valve shut off.',
-      'Damaged flex connector removed; preparing replacement.',
-    ],
-    materials: ['High Pressure Mixer Connector x1', 'PTFE Sealing Tape x2'],
-    statusHistory: [
-      { status: 'NEW', userName: 'Client Portal', timestamp: '2026-11-26T08:00:00Z', notes: 'Logged from tenant self-service portal' },
-      { status: 'ASSIGNED_TO_ENGINEER', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-26T08:30:00Z', notes: 'Assigned to Lead Engineer Tariq Mansoor' },
-      { status: 'ENGINEER_ACCEPTED', userName: 'Eng. Tariq Mansoor', timestamp: '2026-11-26T08:45:00Z', notes: 'Accepted and allocated technicians Masmi & Inus' },
-      { status: 'SCHEDULED', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-26T09:00:00Z', notes: 'Visit locked for 10:00 AM' },
-      { status: 'TRAVEL_STARTED', userName: 'Masmi Khan', timestamp: '2026-11-26T09:40:00Z', notes: 'En route to Tower Palm 5' },
-      { status: 'ARRIVED', userName: 'Masmi Khan', timestamp: '2026-11-26T10:05:00Z', notes: 'Arrived at unit P/528' },
-      { status: 'WORK_IN_PROGRESS', userName: 'Masmi Khan', timestamp: '2026-11-26T10:15:00Z', notes: 'Commenced repair on guest bathroom basin' },
-    ],
-    approvalHistory: [],
-    createdAt: '2026-11-26T08:00:00Z',
-    updatedAt: '2026-11-26T10:15:00Z',
-  },
-  {
-    id: 'ALB-JOB-2026-00002',
-    jobNo: 'ALB-JOB-2026-00002',
-    csrComplaintNo: 'CSR-98422',
-    dear: 'Ramesh Kumar',
-    loggedDate: '25/11/2026',
-    priority: 'Urgent',
-    priorityDays: 3,
-    clusterId: 'cluster_2',
-    clusterName: 'Cluster 2 - Palm Jumeirah & Marina',
-    buildingId: 'b_p25',
-    buildingNumber: 'P/25',
-    building: 'Tower Marina 3',
-    locationType: 'Flat',
-    flatNumber: 'P/701',
-    complaintType: 'AMC',
-    complaintSource: 'Call Portal',
-    categoryId: 'hvac',
-    categoryName: 'HVAC & Air Conditioning',
-    problemId: 'not_cooling',
-    problemName: 'FCU / Split AC Not Cooling',
-    servicesDetail: 'Master bedroom FCU blowing room-temperature air. Thermostat display shows error code E4.',
-    contractorNotes: 'Filter checked; suspected capacitor failure or low refrigerant.',
-    clientName: 'Mr. Abdullah Hassan',
-    clientPhone: '+971 54 222 3344',
-    clientEmail: 'abdullah.h@al-bazzam.ae',
-    coordinatorId: 'coord_1',
-    coordinatorName: 'Fatima Al-Nuaimi',
-    engineerId: 'sup_1',
-    engineerName: 'Eng. Tariq Mansoor',
-    engineerPhone: '+971 50 111 2233',
-    assignedCoworkers: [MOCK_COWORKERS[2]],
-    scheduledVisitDate: '2026-11-25',
-    scheduledVisitTime: '02:00 PM',
-    status: 'ENGINEER_VERIFICATION',
-    beforePhotos: [
-      'https://images.unsplash.com/photo-1621905251918-48416bd8575a?auto=format&fit=crop&w=600&q=80',
-    ],
-    afterPhotos: [
-      'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=600&q=80',
-    ],
-    notes: [
-      'Replaced 45uF starting capacitor.',
-      'Recharged R410A refrigerant gas (1.2 kg).',
-      'Air flow temp dropped to 14°C. System running smoothly.',
-    ],
-    materials: ['Run Capacitor 45uF x1', 'R410A Refrigerant 1.2kg'],
-    signature: {
-      clientName: 'Mr. Abdullah Hassan',
-      signatureData: 'CONFIRMED_ON_GLASS',
-      timestamp: '2026-11-25T15:45:00Z',
-      remarks: 'Resident tested cooling and confirmed satisfactory temperature.',
-    },
-    statusHistory: [
-      { status: 'NEW', userName: 'Call Portal', timestamp: '2026-11-25T11:00:00Z' },
-      { status: 'SCHEDULED', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-25T11:30:00Z' },
-      { status: 'WORK_IN_PROGRESS', userName: 'Ramesh Kumar', timestamp: '2026-11-25T14:10:00Z' },
-      { status: 'WORK_COMPLETED', userName: 'Ramesh Kumar', timestamp: '2026-11-25T15:50:00Z', notes: 'Completed site repair and captured signature' },
-      { status: 'ENGINEER_VERIFICATION', userName: 'Ramesh Kumar', timestamp: '2026-11-25T15:52:00Z', notes: 'Submitted for Lead Engineer inspection' },
-    ],
-    approvalHistory: [],
-    createdAt: '2026-11-25T11:00:00Z',
-    updatedAt: '2026-11-25T15:52:00Z',
-  },
-  {
-    id: 'ALB-JOB-2026-00003',
-    jobNo: 'ALB-JOB-2026-00003',
-    csrComplaintNo: 'CSR-98423',
-    dear: 'Ramesh Kumar',
-    loggedDate: '24/11/2026',
-    priority: 'Emergency',
-    priorityDays: 3,
-    clusterId: 'cluster_1',
-    clusterName: 'Cluster 1 - Deira & Falcon Bay',
-    buildingId: 'b_f101',
-    buildingNumber: 'F/101',
-    building: 'Falcon Tower A',
-    locationType: 'Flat',
-    flatNumber: 'P/101',
-    complaintType: 'AMC',
-    complaintSource: 'Call Portal',
-    categoryId: 'electrical',
-    categoryName: 'Electrical & Power Systems',
-    problemId: 'breaker',
-    problemName: 'Main DB / Breaker Tripping',
-    servicesDetail: 'Main RCD 40A tripping continuously when kitchen appliances are powered.',
-    contractorNotes: 'Checked for neutral-earth leakage on socket circuit.',
-    clientName: 'Mr. Saeed Al-Nuaimi',
-    clientPhone: '+971 50 456 7890',
-    clientEmail: 'saeed.nuaimi@al-bazzam.ae',
-    coordinatorId: 'coord_1',
-    coordinatorName: 'Fatima Al-Nuaimi',
-    engineerId: 'sup_3',
-    engineerName: 'Mohammed Ali',
-    engineerPhone: '+971 54 777 8899',
-    assignedCoworkers: [MOCK_COWORKERS[2]],
-    scheduledVisitDate: '2026-11-24',
-    scheduledVisitTime: '09:00 AM',
-    status: 'COORDINATOR_REVIEW',
-    beforePhotos: ['https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=600&q=80'],
-    afterPhotos: ['https://images.unsplash.com/photo-1581092335397-9583fe92d232?auto=format&fit=crop&w=600&q=80'],
-    notes: [
-      'Identified moisture ingress behind refrigerator twin socket.',
-      'Rewired back-box, replaced waterproof socket and Megger insulation tested.',
-    ],
-    materials: ['Schneider 13A Twin Socket IP44 x1'],
-    signature: {
-      clientName: 'Mr. Saeed Al-Nuaimi',
-      signatureData: 'VERIFIED_SIGNATURE',
-      timestamp: '2026-11-24T11:30:00Z',
-    },
-    statusHistory: [
-      { status: 'NEW', userName: 'Call Center', timestamp: '2026-11-24T08:00:00Z' },
-      { status: 'WORK_COMPLETED', userName: 'Ramesh Kumar', timestamp: '2026-11-24T11:35:00Z' },
-      { status: 'ENGINEER_VERIFICATION', userName: 'Ramesh Kumar', timestamp: '2026-11-24T11:40:00Z' },
-      { status: 'COORDINATOR_REVIEW', userName: 'Mohammed Ali', timestamp: '2026-11-24T13:00:00Z', notes: 'Engineer Mohammed Ali verified insulation test report and approved.' },
-    ],
-    approvalHistory: [
-      {
-        stage: 'ENGINEER_VERIFICATION',
-        status: 'APPROVED',
-        actionBy: 'Mohammed Ali',
-        actionByRole: 'Lead Electrical Engineer',
-        remarks: 'Work verified according to DEWA electrical standards. Megger insulation test passed.',
-        timestamp: '2026-11-24T13:00:00Z',
-      },
-    ],
-    createdAt: '2026-11-24T08:00:00Z',
-    updatedAt: '2026-11-24T13:00:00Z',
-  },
-  {
-    id: 'ALB-JOB-2026-00004',
-    jobNo: 'ALB-JOB-2026-00004',
-    csrComplaintNo: 'CSR-98424',
-    dear: 'Inus Khan  Suresh Babu',
-    loggedDate: '23/11/2026',
-    priority: 'Normal',
-    priorityDays: 11,
-    clusterId: 'cluster_3',
-    clusterName: 'Cluster 3 - Downtown & Business Bay',
-    buildingId: 'b_c101',
-    buildingNumber: 'C/101',
-    building: 'Downtown Heights 1',
-    locationType: 'Common Area',
-    flatNumber: 'Lobby & Reception',
-    commonAreaSection: 'Main Entrance & Lobby',
-    complaintType: 'Work Order',
-    complaintSource: 'Client Portal',
-    categoryId: 'civil',
-    categoryName: 'Civil, Carpentry & Finishes',
-    problemId: 'tile_work',
-    problemName: 'Ceramic Tile / Epoxy Grouting',
-    servicesDetail: 'Main lobby marble tiles hollow sound and damaged epoxy joint lines near elevator bay.',
-    contractorNotes: 'Commercial quotation prepared and awaiting Operations Manager authorization.',
-    clientName: 'Al-Baraka Real Estate',
-    clientPhone: '+971 56 666 7788',
-    clientEmail: 'ops@baraka.ae',
-    coordinatorId: 'coord_1',
-    coordinatorName: 'Fatima Al-Nuaimi',
-    engineerId: 'sup_4',
-    engineerName: 'David Miller',
-    engineerPhone: '+971 56 333 9900',
-    assignedCoworkers: [MOCK_COWORKERS[1], MOCK_COWORKERS[3]],
-    status: 'MANAGER_APPROVAL',
-    beforePhotos: ['https://images.unsplash.com/photo-1590381105924-c72589b9ef3f?auto=format&fit=crop&w=600&q=80'],
-    afterPhotos: ['https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=600&q=80'],
-    notes: [
-      'Injected epoxy resin under 4 hollow marble slabs.',
-      'Regrouted 12 meters of expansion joints with Mapei anti-stain grout.',
-    ],
-    materials: ['Epoxy Injection Kit x2', 'Mapei Ultracolor Plus x1'],
-    quotation: {
-      id: 'QUOT-2026-0081',
-      jobId: 'ALB-JOB-2026-00004',
-      description: 'Lobby Marble Floor Structural Stabilization & Regrouting',
-      items: [
-        { description: 'High-strength structural epoxy resin injection', quantity: 2, unitPrice: 380, labourCharges: 250, vatRate: 0.05, total: 1060.5 },
-        { description: 'Mapei premium anti-abrasion grout lines (12m)', quantity: 1, unitPrice: 190, labourCharges: 160, vatRate: 0.05, total: 367.5 },
-      ],
-      subtotal: 950,
-      labourTotal: 410,
-      vatAmount: 68,
-      totalAmount: 1428,
-      status: 'PENDING_APPROVAL',
-      requestedBy: 'David Miller (Supervisor)',
-      requestedAt: '2026-11-24T14:00:00Z',
-    },
-    statusHistory: [
-      { status: 'NEW', userName: 'Al-Baraka Ops', timestamp: '2026-11-23T10:00:00Z' },
-      { status: 'WORK_COMPLETED', userName: 'Inus Khan', timestamp: '2026-11-24T12:00:00Z' },
-      { status: 'ENGINEER_VERIFICATION', userName: 'David Miller', timestamp: '2026-11-24T14:30:00Z' },
-      { status: 'COORDINATOR_REVIEW', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-24T16:00:00Z' },
-      { status: 'MANAGER_APPROVAL', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-24T16:05:00Z', notes: 'Forwarded for Managerial commercial and technical approval' },
-    ],
-    approvalHistory: [
-      {
-        stage: 'ENGINEER_VERIFICATION',
-        status: 'APPROVED',
-        actionBy: 'David Miller',
-        actionByRole: 'Facilities Supervisor',
-        remarks: 'Tiles stabilized and sound tested. Grouting smooth and level.',
-        timestamp: '2026-11-24T14:30:00Z',
-      },
-      {
-        stage: 'COORDINATOR_REVIEW',
-        status: 'APPROVED',
-        actionBy: 'Fatima Al-Nuaimi',
-        actionByRole: 'Dispatch Coordinator',
-        remarks: 'Documentation and before/after photos checked. Forwarded for Manager authorization.',
-        timestamp: '2026-11-24T16:00:00Z',
-      },
-    ],
-    createdAt: '2026-11-23T10:00:00Z',
-    updatedAt: '2026-11-24T16:05:00Z',
-  },
-  {
-    id: 'ALB-JOB-2026-00005',
-    jobNo: 'ALB-JOB-2026-00005',
-    csrComplaintNo: 'CSR-98425',
-    dear: 'Masmi Khan',
-    loggedDate: '26/11/2026',
-    priority: 'Normal',
-    priorityDays: 11,
-    clusterId: 'cluster_2',
-    clusterName: 'Cluster 2 - Palm Jumeirah & Marina',
-    buildingId: 'b_p24',
-    buildingNumber: 'P/24',
-    building: 'Tower Marina 2',
-    locationType: 'Flat',
-    flatNumber: 'P/24',
-    complaintType: 'Work Order',
-    complaintSource: 'Client Portal',
-    categoryId: 'plumbing',
-    categoryName: 'Plumbing & Drainage',
-    problemId: 'blockage',
-    problemName: 'Drain Blockage & Overflow',
-    servicesDetail: 'Kitchen sink drainage slow and gurgling sound in secondary waste pipe.',
-    contractorNotes: 'New ticket in triage pool waiting for engineer dispatch and scheduling.',
-    clientName: 'Mrs. Fatima Al-Zahra',
-    clientPhone: '+971 55 987 6543',
-    clientEmail: 'fatima.zahra@al-bazzam.ae',
-    assignedCoworkers: [],
-    status: 'NEW',
-    beforePhotos: [],
-    afterPhotos: [],
-    notes: ['Awaiting coordinator review and engineer assignment.'],
-    materials: [],
-    statusHistory: [
-      { status: 'NEW', userName: 'Client Portal', timestamp: '2026-11-26T07:30:00Z', notes: 'Logged by tenant' },
-    ],
-    approvalHistory: [],
-    createdAt: '2026-11-26T07:30:00Z',
-    updatedAt: '2026-11-26T07:30:00Z',
-  },
-  {
-    id: 'ALB-JOB-2026-00006',
-    jobNo: 'ALB-JOB-2026-00006',
-    csrComplaintNo: 'CSR-98418',
-    dear: 'Suresh Babu',
-    loggedDate: '21/11/2026',
-    priority: 'Normal',
-    priorityDays: 11,
-    clusterId: 'cluster_1',
-    clusterName: 'Cluster 1 - Deira & Falcon Bay',
-    buildingId: 'b_f101',
-    buildingNumber: 'F/101',
-    building: 'Falcon Tower A',
-    locationType: 'Flat',
-    flatNumber: 'P/104',
-    complaintType: 'Work Order',
-    complaintSource: 'Client Portal',
-    categoryId: 'civil',
-    categoryName: 'Civil, Carpentry & Finishes',
-    problemId: 'door_lock',
-    problemName: 'Access Door Lock / Handle Repair',
-    servicesDetail: 'Balcony sliding door latch misaligned and stiff.',
-    contractorNotes: 'Successfully completed, customer signed off, JCR generated.',
-    clientName: 'Dr. Omar Al-Qasimi',
-    clientPhone: '+971 50 789 0123',
-    clientEmail: 'omar.q@al-bazzam.ae',
-    coordinatorId: 'coord_1',
-    coordinatorName: 'Fatima Al-Nuaimi',
-    engineerId: 'sup_4',
-    engineerName: 'David Miller',
-    assignedCoworkers: [MOCK_COWORKERS[3]],
-    status: 'CLOSED',
-    beforePhotos: ['https://images.unsplash.com/photo-1558036117-15d82a90b9b1?auto=format&fit=crop&w=600&q=80'],
-    afterPhotos: ['https://images.unsplash.com/photo-1534349762230-e0cadf78f5da?auto=format&fit=crop&w=600&q=80'],
-    notes: ['Lubricated rollers and aligned striker plate.', 'Tested 10 latch cycles.'],
-    materials: ['Heavy Duty Lock Lubricant'],
-    signature: {
-      clientName: 'Dr. Omar Al-Qasimi',
-      signatureData: 'DIGITALLY_SIGNED_CLOSURE',
-      timestamp: '2026-11-22T14:30:00Z',
-    },
-    statusHistory: [
-      { status: 'NEW', userName: 'Portal', timestamp: '2026-11-21T09:00:00Z' },
-      { status: 'WORK_COMPLETED', userName: 'Suresh Babu', timestamp: '2026-11-22T14:30:00Z' },
-      { status: 'ENGINEER_VERIFICATION', userName: 'David Miller', timestamp: '2026-11-22T15:00:00Z' },
-      { status: 'COORDINATOR_REVIEW', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-22T16:00:00Z' },
-      { status: 'MANAGER_APPROVAL', userName: 'Ahmed Al-Bazzam (GM)', timestamp: '2026-11-23T09:00:00Z' },
-      { status: 'FINAL_CROSS_CHECK', userName: 'Ahmed Al-Bazzam', timestamp: '2026-11-23T10:00:00Z' },
-      { status: 'CLOSED', userName: 'System', timestamp: '2026-11-23T10:05:00Z', notes: 'Job closed and handover PDF stamped.' },
-    ],
-    approvalHistory: [
-      { stage: 'ENGINEER_VERIFICATION', status: 'APPROVED', actionBy: 'David Miller', actionByRole: 'Supervisor', remarks: 'Good work', timestamp: '2026-11-22T15:00:00Z' },
-      { stage: 'COORDINATOR_REVIEW', status: 'APPROVED', actionBy: 'Fatima Al-Nuaimi', actionByRole: 'Coordinator', remarks: 'Complete', timestamp: '2026-11-22T16:00:00Z' },
-      { stage: 'MANAGER_APPROVAL', status: 'APPROVED', actionBy: 'Ahmed Al-Bazzam', actionByRole: 'Operations Manager', remarks: 'Approved for closure', timestamp: '2026-11-23T09:00:00Z' },
-      { stage: 'FINAL_CROSS_CHECK', status: 'APPROVED', actionBy: 'Ahmed Al-Bazzam', actionByRole: 'Admin', remarks: 'Handover complete', timestamp: '2026-11-23T10:00:00Z' },
-    ],
-    createdAt: '2026-11-21T09:00:00Z',
-    updatedAt: '2026-11-23T10:05:00Z',
-  },
-  {
-    id: 'ALB-JOB-2026-00007',
-    jobNo: 'ALB-JOB-2026-00007',
-    csrComplaintNo: 'CSR-98427',
-    dear: 'Masmi Khan',
-    loggedDate: '26/11/2026',
-    priority: 'Critical',
-    priorityDays: 3,
-    clusterId: 'cluster_2',
-    clusterName: 'Cluster 2 - Palm Jumeirah & Marina',
-    buildingId: 'b_p529',
-    buildingNumber: 'P/310',
-    building: 'Tower Palm 6',
-    locationType: 'Flat',
-    flatNumber: 'P/310',
-    complaintType: 'Work Order',
-    complaintSource: 'Client Portal',
-    categoryId: 'plumbing',
-    categoryName: 'Plumbing & Drainage',
-    problemId: 'blockage',
-    problemName: 'Drain Blockage & Overflow',
-    servicesDetail: 'Severe sewer drain backup in laundry room.',
-    contractorNotes: 'Technician reached site but tenant declined work due to private travel.',
-    clientName: 'Ms. Sarah Jenkins',
-    clientPhone: '+971 58 765 4321',
-    clientEmail: 'sarah.j@al-bazzam.ae',
-    coordinatorId: 'coord_1',
-    coordinatorName: 'Fatima Al-Nuaimi',
-    engineerId: 'sup_1',
-    engineerName: 'Eng. Tariq Mansoor',
-    engineerPhone: '+971 50 111 2233',
-    assignedCoworkers: [MOCK_COWORKERS[0]],
-    scheduledVisitDate: '2026-11-26',
-    scheduledVisitTime: '11:00 AM',
-    status: 'CANCELLATION_INSPECTION',
-    cancellationReport: {
-      reason: 'Tenant / Client Refused Access',
-      findings: 'Tenant was departing for airport and declined to allow entry today. Requested cancellation and rebooking next month.',
-      submittedBy: 'Masmi Khan (Field Technician)',
-      submittedAt: '2026-11-26T11:20:00Z',
-    },
-    beforePhotos: [],
-    afterPhotos: [],
-    notes: [
-      '[Masmi Khan]: Reached flat P/310 at 11:15 AM. Tenant declined entry.',
-      '[Cancellation Report]: Technician submitted Cancellation Report to Site Supervisor: Tenant Refused Access',
-    ],
-    materials: [],
-    statusHistory: [
-      { status: 'NEW', userName: 'Client Portal', timestamp: '2026-11-26T08:00:00Z' },
-      { status: 'SCHEDULED', userName: 'Fatima Al-Nuaimi', timestamp: '2026-11-26T09:00:00Z' },
-      { status: 'ARRIVED', userName: 'Masmi Khan', timestamp: '2026-11-26T11:15:00Z' },
-      { status: 'CANCELLATION_INSPECTION', userName: 'Masmi Khan', timestamp: '2026-11-26T11:20:00Z', notes: 'Technician submitted Cancellation Report to Site Supervisor' },
-    ],
-    approvalHistory: [],
-    createdAt: '2026-11-26T08:00:00Z',
-    updatedAt: '2026-11-26T11:20:00Z',
-  },
-];
 
 // LocalStorage Persistence Helpers
 const JOBS_STORAGE_KEY = 'abc_facility_jobs_v1';
@@ -692,7 +246,6 @@ const COMMON_AREAS_STORAGE_KEY = 'abc_facility_common_areas_v1';
 const CATEGORIES_STORAGE_KEY = 'abc_facility_categories_v1';
 const SUPERVISORS_STORAGE_KEY = 'abc_facility_supervisors_v1';
 const COWORKERS_STORAGE_KEY = 'abc_facility_coworkers_v1';
-const ACTIVE_ROLE_KEY = 'abc_facility_console_role';
 
 export function loadSavedJobs() {
   if (isSupabaseConfigured()) {
@@ -730,7 +283,7 @@ export function loadSavedJobs() {
   } catch (e) {
     console.error('Failed to load saved facility jobs:', e);
   }
-  return INITIAL_FACILITY_JOBS;
+  return [];
 }
 
 export function saveJobsToStorage(jobs) {
@@ -766,7 +319,7 @@ export function loadSavedClusters() {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
   } catch (e) { }
-  return MOCK_CLUSTERS;
+  return [];
 }
 
 export function saveClustersToStorage(clusters) {
@@ -809,7 +362,7 @@ export function loadSavedBuildings() {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
   } catch (e) { }
-  return MOCK_BUILDINGS;
+  return [];
 }
 
 export function saveBuildingsToStorage(buildings) {
@@ -851,7 +404,7 @@ export function loadSavedUnits() {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
   } catch (e) { }
-  return MOCK_UNITS;
+  return [];
 }
 
 export function saveUnitsToStorage(units) {
@@ -860,16 +413,16 @@ export function saveUnitsToStorage(units) {
   } catch (e) { }
 }
 
-// Dynamic Common Area Sections
+// Dynamic Common Area Sections (100% DB/storage driven â€” no static defaults)
 export function loadSavedCommonAreas() {
   try {
     const raw = localStorage.getItem(COMMON_AREAS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch (e) { }
-  return COMMON_AREA_SECTIONS;
+  return [];
 }
 
 export function saveCommonAreasToStorage(areas) {
@@ -884,10 +437,10 @@ export function loadSavedComplaintCategories() {
     const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch (e) { }
-  return MOCK_COMPLAINT_CATEGORIES;
+  return [];
 }
 
 export function saveComplaintCategoriesToStorage(categories) {
@@ -898,19 +451,47 @@ export function saveComplaintCategoriesToStorage(categories) {
 
 // Dynamic Supervisors
 export function loadSavedSupervisors() {
+  let list = [];
   try {
     const raw = localStorage.getItem(SUPERVISORS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        // Strip out any stale mock data
-        return parsed.filter(
+        list = parsed.filter(
           (s) => s && !['sup_1', 'sup_2', 'sup_3', 'sup_4'].includes(s.id)
         );
       }
     }
   } catch (e) { }
-  return [];
+
+  // Also merge any SiteEngineer / Supervisor users stored in Staff Directory (abc_team_members)
+  try {
+    const rawTeam = localStorage.getItem('abc_team_members');
+    if (rawTeam) {
+      const team = JSON.parse(rawTeam);
+      if (Array.isArray(team)) {
+        const seen = new Set(list.map((s) => (s.email || s.name || '').toLowerCase().trim()).filter(Boolean));
+        for (const m of team) {
+          const rStr = String(m.role || '').toUpperCase().replace(/[\s_-]+/g, '');
+          const tStr = String(m.roleTitle || m.title || '').toUpperCase().replace(/[\s_-]+/g, '');
+          if (!rStr.includes('ENGINEER') && !rStr.includes('SUPERVISOR') && !tStr.includes('ENGINEER') && !tStr.includes('SUPERVISOR')) continue;
+          const key = (m.email || m.name || '').toLowerCase().trim();
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          list.push({
+            id: String(m.id || `tm_${list.length + 1}`),
+            name: m.name || 'Site Engineer',
+            role: rStr.includes('SUPERVISOR') ? 'SUPERVISOR' : 'SITE_ENGINEER',
+            title: m.roleTitle || m.role || 'Site Engineer',
+            phone: m.phone || '',
+            email: m.email || '',
+            specialty: m.department || 'Facilities Operations',
+          });
+        }
+      }
+    }
+  } catch (e) { }
+  return list;
 }
 
 export function saveSupervisorsToStorage(supervisors) {
@@ -942,23 +523,20 @@ export function saveCoworkersToStorage(coworkers) {
   } catch (e) { }
 }
 
-// Dynamic Clients Directory (with Relaam default)
+// Dynamic Clients Directory
 const CLIENTS_STORAGE_KEY = 'abc_facility_clients_v1';
 
-export const DEFAULT_FACILITY_CLIENTS = [
-  {
-    id: 'client_relaam',
-    name: 'Relaam',
-    company: 'Relaam Property Management',
-    phone: '+971 2 000 0000',
-    email: 'ops@relaam.ae',
-    contractType: 'AMC',
-    managedBy: 'Relaam',
-    notes: 'Primary portfolio client — auto-fills Managed by: Relaam in Snag Report Excel',
-  },
-];
-
 export function loadSavedClients() {
+  if (isSupabaseConfigured()) {
+    try {
+      const raw = localStorage.getItem(CLIENTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) { }
+    return [];
+  }
   try {
     const raw = localStorage.getItem(CLIENTS_STORAGE_KEY);
     if (raw) {
@@ -966,7 +544,7 @@ export function loadSavedClients() {
       if (Array.isArray(parsed)) return parsed;
     }
   } catch (e) { }
-  return DEFAULT_FACILITY_CLIENTS;
+  return [];
 }
 
 export function saveClientsToStorage(clients) {
@@ -980,19 +558,22 @@ export async function fetchClientsFromSupabase() {
   if (!client) return null;
   try {
     const { data, error } = await client.from('clients').select('*').order('name');
-    if (!error && Array.isArray(data)) {
-      return data.map((c) => ({
-        id: c.id,
-        name: c.name,
-        company: c.company || '',
-        phone: c.phone || '',
-        email: c.email || '',
-        contractType: c.contract_type || 'AMC',
-        managedBy: c.managed_by || c.name || 'Relaam',
-        notes: c.notes || '',
-      }));
+    if (error) {
+      console.warn('Error fetching clients from Supabase:', error.message);
+      return null;
     }
-  } catch (e) { }
+    if (!Array.isArray(data)) return null;
+    return data.map((c) => ({
+      id: c.id,
+      name: c.name,
+      phone: c.phone || '',
+      email: c.email || '',
+      contractType: c.contract_type || 'AMC',
+      notes: c.notes || '',
+    }));
+  } catch (e) {
+    console.warn('Error fetching clients from Supabase:', e.message);
+  }
   return null;
 }
 
@@ -1003,12 +584,11 @@ export async function syncClientToSupabase(clientRecord) {
     const { error } = await client.from('clients').upsert({
       id: String(clientRecord.id),
       name: clientRecord.name,
-      company: clientRecord.company || null,
       phone: clientRecord.phone || null,
       email: clientRecord.email || null,
       contract_type: clientRecord.contractType || 'AMC',
-      managed_by: clientRecord.managedBy || clientRecord.name || 'Relaam',
       notes: clientRecord.notes || null,
+      updated_at: new Date().toISOString(),
     });
     if (!error) return { success: true };
     return { success: false, error: error.message };
@@ -1017,29 +597,127 @@ export async function syncClientToSupabase(clientRecord) {
   }
 }
 
-export async function deleteClientFromSupabase(clientId) {
+export async function fetchComplaintCatalogFromSupabase() {
   const client = getSupabaseClient();
-  if (!client) return false;
+  if (!client) return null;
   try {
-    const { error } = await client.from('clients').delete().eq('id', String(clientId));
-    return !error;
-  } catch (e) {
-    return false;
+    const [categoryResult, problemResult] = await Promise.all([
+      client.from('complaint_categories').select('*').order('name'),
+      client.from('complaint_problems').select('*').order('name'),
+    ]);
+    if (categoryResult.error || problemResult.error) {
+      console.warn('Supabase complaint catalog fetch failed:', categoryResult.error?.message || problemResult.error?.message);
+      return null;
+    }
+    const problems = Array.isArray(problemResult.data) ? problemResult.data : [];
+    return (Array.isArray(categoryResult.data) ? categoryResult.data : [])
+      .filter((category) => category.is_active !== false)
+      .map((category) => ({
+        id: String(category.id),
+        name: category.name,
+        problems: problems
+          .filter((problem) => String(problem.category_id) === String(category.id) && problem.is_active !== false)
+          .map((problem) => ({
+            id: String(problem.id),
+            name: problem.name,
+          })),
+      }));
+  } catch (error) {
+    console.warn('Supabase complaint catalog fetch exception:', error?.message || error);
+    return null;
   }
 }
 
-export function loadConsoleRole() {
+export async function syncComplaintCategoryToSupabase(category, removedProblemIds = []) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
   try {
-    const saved = localStorage.getItem(ACTIVE_ROLE_KEY);
-    if (saved && FACILITY_ROLES[saved]) return saved;
-  } catch { }
-  return 'ADMIN'; // Default to full-capability Admin for easy testing
+    const { error } = await client.from('complaint_categories').upsert({
+      id: String(category.id),
+      name: category.name,
+      is_active: true,
+    });
+    if (error) return { success: false, error: error.message };
+    if (Array.isArray(removedProblemIds) && removedProblemIds.length > 0) {
+      const { error: delError } = await client
+        .from('complaint_problems')
+        .delete()
+        .in('id', removedProblemIds.map(String));
+      if (delError) return { success: false, error: delError.message };
+    }
+    const problems = (category.problems || []).map((problem) => ({
+      id: String(problem.id),
+      category_id: String(category.id),
+      name: problem.name,
+      is_active: true,
+    }));
+    if (!problems.length) return { success: true };
+    const { error: problemError } = await client.from('complaint_problems').upsert(problems);
+    return problemError ? { success: false, error: problemError.message } : { success: true };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Supabase request failed.' };
+  }
 }
 
-export function saveConsoleRole(roleId) {
+export async function syncComplaintProblemToSupabase(problem, categoryId) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
   try {
-    localStorage.setItem(ACTIVE_ROLE_KEY, roleId);
-  } catch { }
+    const { error } = await client.from('complaint_problems').upsert({
+      id: String(problem.id),
+      category_id: String(categoryId),
+      name: problem.name,
+      is_active: true,
+    });
+    return error ? { success: false, error: error.message } : { success: true };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Supabase request failed.' };
+  }
+}
+
+export async function deleteComplaintCategoryFromSupabase(categoryId) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
+  try {
+    const { error: probError } = await client
+      .from('complaint_problems')
+      .delete()
+      .eq('category_id', String(categoryId));
+    if (probError) return { success: false, error: probError.message };
+    const { error } = await client
+      .from('complaint_categories')
+      .delete()
+      .eq('id', String(categoryId));
+    return error ? { success: false, error: error.message } : { success: true };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Supabase request failed.' };
+  }
+}
+
+export async function deleteComplaintProblemFromSupabase(problemId) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
+  try {
+    const { error } = await client
+      .from('complaint_problems')
+      .delete()
+      .eq('id', String(problemId));
+    return error ? { success: false, error: error.message } : { success: true };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Supabase request failed.' };
+  }
+}
+
+export async function deleteClientFromSupabase(clientId) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
+  try {
+    const { error } = await client.from('clients').delete().eq('id', String(clientId));
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
 }
 
 // =========================================================================
@@ -1072,6 +750,7 @@ export function mapJobFromSupabase(row) {
     building: row.building || 'Building',
     locationType: row.location_type || (row.flat_number && row.flat_number.toLowerCase().includes('common') ? 'Common Area' : 'Flat'),
     flatNumber: row.flat_number || '',
+    floor: row.floor || '',
     flatId: row.flat_id || null,
     commonAreaSection: row.location_type === 'Common Area' ? row.flat_number : undefined,
     complaintType: row.complaint_type || 'Contractual',
@@ -1117,10 +796,12 @@ export function mapJobToSupabase(job) {
     cluster_id: job.clusterId || null,
     cluster_name: job.clusterName || null,
     building_id: job.buildingId || null,
+    building_number: job.buildingNumber || '',
     flat_id: job.flatId || null,
     building: job.building || '',
     flat_number: job.flatNumber || '',
     location_type: job.locationType || 'Flat',
+    floor: job.floor || null,
     client_name: job.clientName || '',
     client_phone: job.clientPhone || '',
     client_email: job.clientEmail || '',
@@ -1133,7 +814,7 @@ export function mapJobToSupabase(job) {
     services_detail: job.servicesDetail || '',
     contractor_notes: job.contractorNotes || '',
     priority: job.priority || 'Normal',
-    priority_days: job.priorityDays || (job.priority === 'Critical' || job.priority === 'Emergency' || job.priority === 'Urgent' ? 3 : 11),
+    priority_days: Number(job.priorityDays) || (job.priority === 'Critical' || job.priority === 'Emergency' || job.priority === 'Urgent' ? 3 : 11),
     status: job.status || 'NEW',
     cancellation_report: job.cancellationReport || null,
     supervisor_id: job.engineerId || null,
@@ -1154,7 +835,7 @@ export function mapJobToSupabase(job) {
     approval_history: job.approvalHistory || [],
     status_history: job.statusHistory || [],
     created_at: job.createdAt || new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    updated_at: job.updatedAt || new Date().toISOString(),
   };
 }
 
@@ -1230,91 +911,103 @@ export async function syncJobToSupabase(job) {
     console.warn('Foreign key pre-registration note:', prepErr?.message);
   }
 
-  // Standard schema payload matching Telegram bot backend (jobs.service.ts)
-  const standardPayload = {
-    id: String(job.id),
-    job_no: job.jobNo || job.id,
-    cluster_id: job.clusterId || null,
-    building_id: job.buildingId || null,
-    flat_id: job.flatId || null,
-    building: job.building || '',
-    flat_number: job.flatNumber || '',
-    client_name: job.clientName || '',
-    client_phone: job.clientPhone || '',
-    client_email: job.clientEmail || '',
-    services_detail: job.servicesDetail || '',
-    priority: job.priority || 'Normal',
-    priority_days:
-      job.priorityDays ||
-      (job.priority === 'Critical' || job.priority === 'Emergency' || job.priority === 'Urgent'
-        ? 3
-        : 11),
-    status: job.status || 'NEW',
-    supervisor_id: job.engineerId || job.supervisorId || null,
-    supervisor_name: job.engineerName || job.supervisorName || '',
-    scheduled_visit_date: job.scheduledVisitDate || null,
-    scheduled_visit_time: job.scheduledVisitTime || null,
-    assigned_coworkers: job.assignedCoworkers || [],
-    before_photos: job.beforePhotos || [],
-    after_photos: job.afterPhotos || [],
-    notes: job.notes || [],
-    contractor_notes: job.contractorNotes || '',
+  // Use the shared full row shape so Telegram and Console preserve the same workflow data.
+  let payload = mapJobToSupabase(job);
+
+  const extractMissingColumn = (msg = '') => {
+    const postgrestMatch = msg.match(/Could not find the '([^']+)' column/i);
+    if (postgrestMatch) return postgrestMatch[1];
+    const pgMatch = msg.match(/column "([^"]+)" of relation "jobs" does not exist/i);
+    if (pgMatch) return pgMatch[1];
+    return null;
   };
 
   try {
-    // Attempt 1: Standard schema with all FKs (cluster_id, building_id, flat_id) intact
-    const { data: stdData, error: stdError } = await client.from('jobs').upsert(standardPayload);
-    if (!stdError) {
-      // Also try augmenting with extended columns if table has them
-      const fullPayload = mapJobToSupabase(job);
-      client.from('jobs').upsert(fullPayload).catch(() => { });
-      return { success: true, data: stdData };
+    let lastError = null;
+    let useInsertOnly = false;
+    const maxAttempts = Object.keys(payload).length + 10;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const { data, error } = useInsertOnly
+        ? await client.from('jobs').insert(payload)
+        : await client.from('jobs').upsert(payload);
+      if (!error) {
+        return { success: true, data };
+      }
+      lastError = error;
+      const errMsg = error.message || '';
+      const errCode = error.code || '';
+
+      // 1. Missing column in Supabase table / schema cache
+      const missingCol = extractMissingColumn(errMsg);
+      if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol)) {
+        console.warn(`Supabase jobs table missing column "${missingCol}", retrying without it.`);
+        const nextPayload = { ...payload };
+        delete nextPayload[missingCol];
+        payload = nextPayload;
+        continue;
+      }
+
+      // 2. Foreign key constraint (23503) or type mismatch on optional relation IDs (22P02 e.g. UUID/INT)
+      const isFkOrTypeError =
+        errCode === '23503' ||
+        errCode === '22P02' ||
+        /foreign key constraint|invalid input syntax/i.test(errMsg);
+      if (isFkOrTypeError) {
+        const hadIds =
+          payload.cluster_id !== null ||
+          payload.building_id !== null ||
+          payload.flat_id !== null ||
+          payload.supervisor_id !== null ||
+          payload.coordinator_id !== null ||
+          payload.category_id !== null ||
+          payload.problem_id !== null;
+        if (hadIds) {
+          console.warn('Supabase job relation ID constraint/type mismatch, retrying with null relation IDs:', errMsg);
+          payload = {
+            ...payload,
+            cluster_id: null,
+            building_id: null,
+            flat_id: null,
+            supervisor_id: null,
+            coordinator_id: null,
+            category_id: null,
+            problem_id: null,
+          };
+          continue;
+        }
+        if (errCode === '22P02' && Object.prototype.hasOwnProperty.call(payload, 'id')) {
+          console.warn('Supabase jobs.id type mismatch (e.g. UUID/bigint), retrying without id:', errMsg);
+          const nextPayload = { ...payload };
+          delete nextPayload.id;
+          payload = nextPayload;
+          useInsertOnly = true;
+          continue;
+        }
+      }
+
+      // 3. NOT NULL constraint violation (23502)
+      const notNullMatch = errMsg.match(/null value in column "([^"]+)"/i);
+      if ((errCode === '23502' || notNullMatch) && notNullMatch?.[1]) {
+        const col = notNullMatch[1];
+        if (payload[col] === null || payload[col] === undefined) {
+          payload = { ...payload, [col]: '' };
+          continue;
+        }
+      }
+
+      // 4. Missing unique constraint for ON CONFLICT (42P10) -> fallback to plain insert
+      if (!useInsertOnly && (errCode === '42P10' || /ON CONFLICT/i.test(errMsg))) {
+        useInsertOnly = true;
+        continue;
+      }
+
+      break;
     }
 
-    console.warn('Supabase standard payload upsert failed, attempting rich payload:', stdError.message);
-
-    // Attempt 2: Full rich schema payload
-    const fullPayload = mapJobToSupabase(job);
-    const { data, error } = await client.from('jobs').upsert(fullPayload);
-    if (!error) {
-      return { success: true, data };
-    }
-
-    console.warn('Supabase full payload upsert failed:', error.message);
-
-    // Attempt 3: If foreign key constraints still fail, fallback with null FK IDs
-    const fallbackFkPayload = {
-      ...standardPayload,
-      cluster_id: null,
-      building_id: null,
-      flat_id: null,
-      supervisor_id: null,
-    };
-    const res3 = await client.from('jobs').upsert(fallbackFkPayload);
-    if (!res3.error) {
-      return { success: true, data: res3.data };
-    }
-
-    console.warn('Supabase fallback FK upsert failed:', res3.error.message);
-
-    // Attempt 4: Minimal essential fields
-    const minimalPayload = {
-      id: String(job.id),
-      job_no: job.jobNo || job.id,
-      status: job.status || 'NEW',
-      priority: job.priority || 'Normal',
-      services_detail: job.servicesDetail || '',
-      client_name: job.clientName || '',
-      client_phone: job.clientPhone || '',
-    };
-    const res4 = await client.from('jobs').upsert(minimalPayload);
-    if (!res4.error) {
-      return { success: true, data: res4.data };
-    }
-
+    console.error('Supabase job upsert failed:', lastError);
     return {
       success: false,
-      error: res4.error?.message || stdError?.message || error.message || 'Database insert failed',
+      error: lastError?.message || 'Database insert failed',
     };
   } catch (err) {
     console.error('Exception in syncJobToSupabase:', err);
@@ -1356,13 +1049,16 @@ export async function fetchClustersFromSupabase() {
         isActive: c.is_active ?? true,
       }));
     }
-  } catch (e) { }
+    if (error) console.warn('fetchClustersFromSupabase failed:', error.message);
+  } catch (e) {
+    console.warn('fetchClustersFromSupabase exception:', e);
+  }
   return null;
 }
 
 export async function syncClusterToSupabase(cluster) {
   const client = getSupabaseClient();
-  if (!client) return { success: false, error: 'Supabase client not configured' };
+  if (!client) return { success: false, localOnly: true, error: 'Supabase client not configured' };
   try {
     const payload = {
       id: String(cluster.id),
@@ -1417,24 +1113,17 @@ export async function fetchBuildingsFromSupabase() {
         supervisorName: b.supervisor_name,
       }));
     }
-  } catch (e) { }
+    if (error) console.warn('fetchBuildingsFromSupabase failed:', error.message);
+  } catch (e) {
+    console.warn('fetchBuildingsFromSupabase exception:', e);
+  }
   return null;
 }
 
 export async function syncBuildingToSupabase(bld) {
   const client = getSupabaseClient();
-  if (!client) return { success: false, error: 'Supabase client not configured' };
+  if (!client) return { success: false, localOnly: true, error: 'Supabase client not configured' };
   try {
-    // If clusterId is specified, ensure that cluster exists in clusters first
-    if (bld.clusterId) {
-      await client.from('clusters').upsert({
-        id: String(bld.clusterId),
-        name: bld.clusterName || 'Cluster',
-        code: `CL-${String(bld.clusterId).slice(-4)}`,
-        is_active: true,
-      }).catch(() => { });
-    }
-
     const payload = {
       id: String(bld.id),
       cluster_id: bld.clusterId || null,
@@ -1449,28 +1138,10 @@ export async function syncBuildingToSupabase(bld) {
     if (!error) return { success: true };
 
     console.warn('syncBuildingToSupabase error:', error.message);
-
-    // If foreign key constraint failed on cluster_id, retry with cluster_id = null
-    if (error.code === '23503' || error.message?.includes('foreign key') || error.message?.includes('cluster_id')) {
-      const { error: errFk } = await client.from('buildings').upsert({
-        ...payload,
-        cluster_id: null,
-      });
-      if (!errFk) return { success: true };
-    }
-
-    // Try minimal building payload
-    const { error: errMin } = await client.from('buildings').upsert({
-      id: String(bld.id),
-      name: bld.name,
-      building_number: bld.buildingNumber || bld.name,
-    });
-    if (!errMin) return { success: true };
-
-    return { success: false, error: errMin?.message || error.message };
+    return { success: false, error: error.message || 'Database insert failed.' };
   } catch (e) {
     console.error('syncBuildingToSupabase exception:', e);
-    return { success: false, error: e.message };
+    return { success: false, error: e.message || 'Database insert failed.' };
   }
 }
 
@@ -1498,6 +1169,7 @@ export async function fetchFlatsFromSupabase() {
         id: f.id,
         buildingId: f.building_id,
         unitNumber: f.flat_number,
+        clientId: f.client_id || '',
         clientName: f.client_name || '',
         clientPhone: f.client_phone || '',
         clientEmail: f.client_email || '',
@@ -1510,19 +1182,21 @@ export async function fetchFlatsFromSupabase() {
 
 export async function syncFlatToSupabase(flat) {
   const client = getSupabaseClient();
-  if (!client) return { success: false, error: 'Supabase client not configured' };
+  if (!client) return { success: false, localOnly: true, error: 'Supabase client not configured' };
   try {
-    // Ensure building exists in buildings first
+    // Ensure building exists in buildings first (avoid .catch() on PostgrestBuilder)
     if (flat.buildingId) {
-      await client.from('buildings').upsert({
-        id: String(flat.buildingId),
-        building_number: flat.buildingNumber || 'Building',
-        name: flat.buildingName || 'Building',
-        is_active: true,
-      }).catch(() => { });
+      try {
+        await client.from('buildings').upsert({
+          id: String(flat.buildingId),
+          building_number: flat.buildingNumber || flat.buildingName || 'Building',
+          name: flat.buildingName || 'Building',
+          is_active: true,
+        });
+      } catch { /* ignore building pre-upsert errors */ }
     }
 
-    const payload = {
+    const basePayload = {
       id: String(flat.id),
       building_id: flat.buildingId || null,
       flat_number: flat.unitNumber || flat.flatNumber || 'Flat',
@@ -1532,28 +1206,33 @@ export async function syncFlatToSupabase(flat) {
       contract_type: flat.contractType || 'AMC',
     };
 
-    const { error } = await client.from('flats').upsert(payload);
+    const fullPayload = flat.clientId
+      ? { ...basePayload, client_id: String(flat.clientId) }
+      : basePayload;
+
+    let { error } = await client.from('flats').upsert(fullPayload);
     if (!error) return { success: true };
 
     console.warn('syncFlatToSupabase error:', error.message);
 
-    // If foreign key constraint failed on building_id, retry with building_id = null
-    if (error.code === '23503' || error.message?.includes('foreign key') || error.message?.includes('building_id')) {
-      const { error: errFk } = await client.from('flats').upsert({
-        ...payload,
-        building_id: null,
-      });
-      if (!errFk) return { success: true };
+    // Retry without client_id if schema lacks client_id or client_id FK fails
+    if (error.message?.includes('client_id') || error.code === 'PGRST204' || error.code === '23503') {
+      const retry1 = await client.from('flats').upsert(basePayload);
+      if (!retry1.error) return { success: true };
+      error = retry1.error;
     }
 
-    // Minimal flat payload
-    const { error: errMin } = await client.from('flats').upsert({
-      id: String(flat.id),
-      flat_number: flat.unitNumber || flat.flatNumber || 'Flat',
-    });
-    if (!errMin) return { success: true };
+    // If foreign key constraint failed on building_id, retry with building_id = null
+    if (error.code === '23503' || error.message?.includes('foreign key') || error.message?.includes('building_id')) {
+      const retry2 = await client.from('flats').upsert({
+        ...basePayload,
+        building_id: null,
+      });
+      if (!retry2.error) return { success: true };
+      error = retry2.error;
+    }
 
-    return { success: false, error: errMin?.message || error.message };
+    return { success: false, error: error.message };
   } catch (e) {
     console.error('syncFlatToSupabase exception:', e);
     return { success: false, error: e.message };
@@ -1715,18 +1394,12 @@ export async function fetchUserRolesFromSupabase() {
     if (res.error) {
       res = await client.from('user_role').select('*').order('name');
     }
-    if (res.error) {
-      console.warn('Supabase fetchUserRoles error:', res.error.message);
-      return null;
-    }
-
-    const data = res.data;
-    if (!Array.isArray(data)) return null;
 
     const supervisors = [];
     const coworkers = [];
+    const raw = !res.error && Array.isArray(res.data) ? res.data : [];
 
-    for (const r of data) {
+    for (const r of raw) {
       const parsed = parseRoleRecord(r);
       if (parsed?.type === 'supervisor') {
         supervisors.push(parsed.data);
@@ -1735,7 +1408,59 @@ export async function fetchUserRolesFromSupabase() {
       }
     }
 
-    return { supervisors, coworkers, raw: data };
+    // Also include SiteEngineer / Supervisor users from Staff Directory (team_members table or localStorage)
+    let staffRows = [];
+    try {
+      const tmRes = await client.from('team_members').select('*').order('name');
+      if (!tmRes.error && Array.isArray(tmRes.data)) {
+        staffRows = tmRes.data;
+      }
+    } catch { }
+    if (staffRows.length === 0) {
+      try {
+        const cachedTeam = localStorage.getItem('abc_team_members');
+        if (cachedTeam) {
+          const parsedTeam = JSON.parse(cachedTeam);
+          if (Array.isArray(parsedTeam)) staffRows = parsedTeam;
+        }
+      } catch { }
+    }
+
+    const seenKeys = new Set(
+      supervisors.map((s) => (s.email || s.name || '').toLowerCase().trim()).filter(Boolean)
+    );
+    for (const member of staffRows) {
+      const roleStr = String(member.role || '').toUpperCase().replace(/[\s_-]+/g, '');
+      const titleStr = String(member.roleTitle || member.title || '').toUpperCase().replace(/[\s_-]+/g, '');
+      const isEngOrSup =
+        roleStr.includes('ENGINEER') ||
+        roleStr.includes('SUPERVISOR') ||
+        titleStr.includes('ENGINEER') ||
+        titleStr.includes('SUPERVISOR');
+      if (!isEngOrSup) continue;
+
+      const key = (member.email || member.name || '').toLowerCase().trim();
+      if (key && seenKeys.has(key)) continue;
+      if (key) seenKeys.add(key);
+
+      supervisors.push({
+        id: String(member.id || `tm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+        name: member.name || 'Site Engineer',
+        role: roleStr.includes('SUPERVISOR') ? 'SUPERVISOR' : 'SITE_ENGINEER',
+        title: member.roleTitle || member.role || 'Site Engineer',
+        phone: member.phone || '',
+        email: member.email || '',
+        specialty: member.department || 'Facilities Operations',
+        status: member.status || 'Available',
+      });
+    }
+
+    if (res.error && staffRows.length === 0) {
+      console.warn('Supabase fetchUserRoles error:', res.error.message);
+      return null;
+    }
+
+    return { supervisors, coworkers, raw };
   } catch (err) {
     console.warn('Exception in fetchUserRolesFromSupabase:', err);
     return null;
@@ -1933,6 +1658,11 @@ export function saveTelegramConfig(config) {
   }
 }
 
+export async function saveTelegramConfigToSupabase(config) {
+  saveTelegramConfig(config);
+  return saveAppSettingToSupabase('telegram', config);
+}
+
 let cachedTelegramBotUsername = null;
 
 async function getTelegramBotUsername(botToken) {
@@ -2004,7 +1734,7 @@ export async function sendPersonalNotification(
   const viewJobMarkup = jobId
     ? {
       inline_keyboard: [
-        [{ text: '🔍 View Complete Job Details', callback_data: `OPEN_JOB:${jobId}` }],
+        [{ text: 'ðŸ” View Complete Job Details', callback_data: `OPEN_JOB:${jobId}` }],
       ],
     }
     : undefined;
@@ -2035,15 +1765,15 @@ export async function sendPersonalNotification(
       const botUser = await getTelegramBotUsername(botToken);
       const linkButtons = [];
       if (jobId) {
-        linkButtons.push([{ text: '🔍 View Complete Job Details', callback_data: `OPEN_JOB:${jobId}` }]);
+        linkButtons.push([{ text: 'ðŸ” View Complete Job Details', callback_data: `OPEN_JOB:${jobId}` }]);
       }
       linkButtons.push([
-        { text: '💬 Open Bot in Private Chat & Get Updates', url: `https://t.me/${botUser}?start=duty` },
+        { text: 'ðŸ’¬ Open Bot in Private Chat & Get Updates', url: `https://t.me/${botUser}?start=duty` },
       ]);
 
       const fallbackText =
-        `🔔 *Personal Notification for ${mention}:*\n\n${text}\n\n` +
-        `👉 *${mention}*: Tap the button below to connect with the bot in private chat. Once connected, all your future job updates will arrive directly in your private conversation!`;
+        `ðŸ”” *Personal Notification for ${mention}:*\n\n${text}\n\n` +
+        `ðŸ‘‰ *${mention}*: Tap the button below to connect with the bot in private chat. Once connected, all your future job updates will arrive directly in your private conversation!`;
 
       const fbRes = await postTelegramSendMessage(botToken, {
         chat_id: groupChatId,
@@ -2186,25 +1916,25 @@ export async function notifyAssignedStaffViaTelegram(job, options = {}) {
     const { telegramUserId, mention } = resolveTelegramUserInfo(supPerson, userRolesRows);
     const supHeader =
       eventType === 'SUPERVISOR_ASSIGNED'
-        ? '👷‍♂️ *WORK ORDER ASSIGNED TO YOU (SUPERVISOR)*'
-        : '👷‍♂️ *NEW WORK ORDER ASSIGNED TO YOU*';
+        ? 'ðŸ‘·â€â™‚ï¸ *WORK ORDER ASSIGNED TO YOU (SUPERVISOR)*'
+        : 'ðŸ‘·â€â™‚ï¸ *NEW WORK ORDER ASSIGNED TO YOU*';
 
     const supMessage = [
       supHeader,
-      '━━━━━━━━━━━━━━━━━━━━━━',
-      `📋 *Job No:* \`${job.jobNo}\``,
-      `🏷️ *CSR Ref:* \`${job.csrComplaintNo || job.jobNo}\``,
-      `⚡ *Priority:* ${escapeMd(job.priority || 'Normal')} (${job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)`,
-      `📍 *Location:* ${escapeMd(job.building || 'Building')} • ${escapeMd(job.locationType || 'Flat')} *${escapeMd(job.flatNumber || '')}*`,
-      `📂 *Category:* ${escapeMd(job.categoryName || 'Maintenance')} — ${escapeMd(job.problemName || '')}`,
-      `🔧 *Scope:* ${escapeMd(job.servicesDetail || job.problemName || 'See details')}`,
-      `👤 *Client:* ${escapeMd(job.clientName || 'N/A')} (${escapeMd(job.clientPhone || 'N/A')})`,
-      `👥 *Assigned Technicians:* ${escapeMd(coworkersNames)}`,
-      `📅 *Scheduled Visit:* ${escapeMd(job.scheduledVisitDate || 'Pending')} ${escapeMd(job.scheduledVisitTime || '')}`,
-      job.specialInstructions ? `⚠️ *Instructions:* ${escapeMd(job.specialInstructions)}` : null,
-      `📤 *Assigned By:* ${escapeMd(assignedByName)}`,
-      '━━━━━━━━━━━━━━━━━━━━━━',
-      `🏢 _Al Bazzam Facilities Management_`,
+      'â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”',
+      `ðŸ“‹ *Job No:* \`${job.jobNo}\``,
+      `ðŸ·ï¸ *CSR Ref:* \`${job.csrComplaintNo || job.jobNo}\``,
+      `âš¡ *Priority:* ${escapeMd(job.priority || 'Normal')} (${job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)`,
+      `ðŸ“ *Location:* ${escapeMd(job.building || 'Building')} â€¢ ${escapeMd(job.locationType || 'Flat')} *${escapeMd(job.flatNumber || '')}*`,
+      `ðŸ“‚ *Category:* ${escapeMd(job.categoryName || 'Maintenance')} â€” ${escapeMd(job.problemName || '')}`,
+      `ðŸ”§ *Scope:* ${escapeMd(job.servicesDetail || job.problemName || 'See details')}`,
+      `ðŸ‘¤ *Client:* ${escapeMd(job.clientName || 'N/A')} (${escapeMd(job.clientPhone || 'N/A')})`,
+      `ðŸ‘¥ *Assigned Technicians:* ${escapeMd(coworkersNames)}`,
+      `ðŸ“… *Scheduled Visit:* ${escapeMd(job.scheduledVisitDate || 'Pending')} ${escapeMd(job.scheduledVisitTime || '')}`,
+      job.specialInstructions ? `âš ï¸ *Instructions:* ${escapeMd(job.specialInstructions)}` : null,
+      `ðŸ“¤ *Assigned By:* ${escapeMd(assignedByName)}`,
+      'â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”',
+      `ðŸ¢ _Al Bazzam Facilities Management_`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -2244,19 +1974,19 @@ export async function notifyAssignedStaffViaTelegram(job, options = {}) {
       if (telegramUserId && sentChatIds.has(String(telegramUserId))) continue;
 
       const techMessage = [
-        '🔧 *NEW FIELD TASK ASSIGNED TO YOU*',
-        '━━━━━━━━━━━━━━━━━━━━━━',
-        `📋 *Job No:* \`${job.jobNo}\``,
-        `⚡ *Priority:* ${escapeMd(job.priority || 'Normal')} (${job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)`,
-        `📍 *Location:* ${escapeMd(job.building || 'Building')} • ${escapeMd(job.locationType || 'Flat')} *${escapeMd(job.flatNumber || '')}*`,
-        `🔧 *Work Scope:* ${escapeMd(job.servicesDetail || job.problemName || 'Maintenance Task')}`,
-        `👷‍♂️ *Site Engineer / Supervisor:* ${escapeMd(job.engineerName || 'Assigned')} ${job.engineerPhone ? `(${escapeMd(job.engineerPhone)})` : ''}`,
-        `👤 *Client:* ${escapeMd(job.clientName || 'N/A')} (${escapeMd(job.clientPhone || 'N/A')})`,
-        `📅 *Scheduled Visit:* ${escapeMd(job.scheduledVisitDate || 'Pending')} ${escapeMd(job.scheduledVisitTime || '')}`,
-        job.specialInstructions ? `⚠️ *Instructions:* ${escapeMd(job.specialInstructions)}` : null,
-        `📤 *Assigned By:* ${escapeMd(assignedByName)}`,
-        '━━━━━━━━━━━━━━━━━━━━━━',
-        `🏢 _Al Bazzam Facilities Management_`,
+        'ðŸ”§ *NEW FIELD TASK ASSIGNED TO YOU*',
+        'â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”',
+        `ðŸ“‹ *Job No:* \`${job.jobNo}\``,
+        `âš¡ *Priority:* ${escapeMd(job.priority || 'Normal')} (${job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)`,
+        `ðŸ“ *Location:* ${escapeMd(job.building || 'Building')} â€¢ ${escapeMd(job.locationType || 'Flat')} *${escapeMd(job.flatNumber || '')}*`,
+        `ðŸ”§ *Work Scope:* ${escapeMd(job.servicesDetail || job.problemName || 'Maintenance Task')}`,
+        `ðŸ‘·â€â™‚ï¸ *Site Engineer / Supervisor:* ${escapeMd(job.engineerName || 'Assigned')} ${job.engineerPhone ? `(${escapeMd(job.engineerPhone)})` : ''}`,
+        `ðŸ‘¤ *Client:* ${escapeMd(job.clientName || 'N/A')} (${escapeMd(job.clientPhone || 'N/A')})`,
+        `ðŸ“… *Scheduled Visit:* ${escapeMd(job.scheduledVisitDate || 'Pending')} ${escapeMd(job.scheduledVisitTime || '')}`,
+        job.specialInstructions ? `âš ï¸ *Instructions:* ${escapeMd(job.specialInstructions)}` : null,
+        `ðŸ“¤ *Assigned By:* ${escapeMd(assignedByName)}`,
+        'â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”',
+        `ðŸ¢ _Al Bazzam Facilities Management_`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -2295,36 +2025,36 @@ export async function sendTelegramJobNotification(job, eventType = 'CREATED') {
 
   const coworkersStr = (job.assignedCoworkers || []).map((c) => c.name || c).join(', ') || job.dear || 'Pending';
 
-  let headerTitle = '🚨 *NEW WORK ORDER DISPATCHED* (From Web Console)';
+  let headerTitle = 'ðŸš¨ *NEW WORK ORDER DISPATCHED* (From Web Console)';
   if (eventType === 'STATUS_UPDATE') {
-    headerTitle = `🔄 *WORK ORDER STATUS UPDATE: ${job.status.replace(/_/g, ' ')}*`;
+    headerTitle = `ðŸ”„ *WORK ORDER STATUS UPDATE: ${job.status.replace(/_/g, ' ')}*`;
   } else if (eventType === 'COMPLETED') {
-    headerTitle = '✅ *WORK ORDER COMPLETED ON SITE*';
+    headerTitle = 'âœ… *WORK ORDER COMPLETED ON SITE*';
   } else if (eventType === 'QUOTATION') {
-    headerTitle = '💰 *NEW COMMERCIAL QUOTATION GENERATED*';
+    headerTitle = 'ðŸ’° *NEW COMMERCIAL QUOTATION GENERATED*';
   }
 
   const message = [
     headerTitle,
-    '━━━━━━━━━━━━━━━━━━━━━━',
-    `📋 *Job No:* \`${job.jobNo}\``,
-    `🏷️ *CSR Ref:* \`${job.csrComplaintNo || job.jobNo}\``,
-    `📍 *Location:* ${escapeMd(job.building)} • ${escapeMd(job.locationType)} *${escapeMd(job.flatNumber)}*`,
-    `🔧 *Scope:* ${escapeMd(job.servicesDetail || job.problemName)}`,
-    `⚡ *Priority:* ${escapeMd(job.priority)} (${job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)`,
-    `👷‍♂️ *Lead Engineer:* ${escapeMd(job.engineerName || 'Pending')}`,
-    `👥 *Technicians:* ${escapeMd(coworkersStr)}`,
-    `📅 *Scheduled Visit:* ${escapeMd(job.scheduledVisitDate || 'Pending')} ${escapeMd(job.scheduledVisitTime || '')}`,
-    `📊 *Current Status:* \`${job.status}\``,
-    '━━━━━━━━━━━━━━━━━━━━━━',
-    `🏢 _Al Bazzam Facilities Management Suite_`,
+    'â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”',
+    `ðŸ“‹ *Job No:* \`${job.jobNo}\``,
+    `ðŸ·ï¸ *CSR Ref:* \`${job.csrComplaintNo || job.jobNo}\``,
+    `ðŸ“ *Location:* ${escapeMd(job.building)} â€¢ ${escapeMd(job.locationType)} *${escapeMd(job.flatNumber)}*`,
+    `ðŸ”§ *Scope:* ${escapeMd(job.servicesDetail || job.problemName)}`,
+    `âš¡ *Priority:* ${escapeMd(job.priority)} (${job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)`,
+    `ðŸ‘·â€â™‚ï¸ *Lead Engineer:* ${escapeMd(job.engineerName || 'Pending')}`,
+    `ðŸ‘¥ *Technicians:* ${escapeMd(coworkersStr)}`,
+    `ðŸ“… *Scheduled Visit:* ${escapeMd(job.scheduledVisitDate || 'Pending')} ${escapeMd(job.scheduledVisitTime || '')}`,
+    `ðŸ“Š *Current Status:* \`${job.status}\``,
+    'â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”',
+    `ðŸ¢ _Al Bazzam Facilities Management Suite_`,
   ].join('\n');
 
   const jobId = job.id || job.jobNo;
   const replyMarkup = jobId
     ? {
       inline_keyboard: [
-        [{ text: '🔍 View Complete Job Details', callback_data: `OPEN_JOB:${jobId}` }],
+        [{ text: 'ðŸ” View Complete Job Details', callback_data: `OPEN_JOB:${jobId}` }],
       ],
     }
     : undefined;
@@ -2347,7 +2077,7 @@ export async function testTelegramConnection(botToken, chatId) {
     return { success: false, error: 'Token and Chat ID are required' };
   }
   try {
-    const testMessage = `🤖 *AL BAZZAM GATEWAY TEST*\n\n✅ Web Application Console successfully linked to Telegram bot!\nTime: \`${new Date().toLocaleString()}\``;
+    const testMessage = `ðŸ¤– *AL BAZZAM GATEWAY TEST*\n\nâœ… Web Application Console successfully linked to Telegram bot!\nTime: \`${new Date().toLocaleString()}\``;
     const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
     const res = await fetch(url, {
       method: 'POST',
@@ -2403,7 +2133,7 @@ export function generateJobPrintHtml(job) {
       </div>
       <div class="lh-right">
         <div class="lh-en"><span class="lh-green">AL BAZZAM</span> <span class="lh-navy">FACILITIES MANAGEMENT GROUP</span></div>
-        <div class="lh-ar"><span class="lh-green">مجموعة البزم</span> <span class="lh-navy">لإدارة المنشآت</span></div>
+        <div class="lh-ar" dir="rtl"><span class="lh-green">&#1605;&#1580;&#1605;&#1608;&#1593;&#1577; &#1575;&#1604;&#1576;&#1586;&#1575;&#1605;</span> <span class="lh-navy">&#1604;&#1573;&#1583;&#1575;&#1585;&#1577; &#1575;&#1604;&#1605;&#1606;&#1588;&#1570;&#1578;</span></div>
       </div>
     </div>
   `;
@@ -2606,6 +2336,12 @@ export function generateJobPrintHtml(job) {
     <div style="font-size:12px;font-weight:800;color:#111827;">
       ${isCompleted ? 'Final Status: ALL ASSIGNED WORK ITEMS VERIFIED / JOB CLOSED' : `Current Status: ${String(job.status || '').replace(/_/g, ' ')}`}
     </div>
+
+    ${job.signature?.signatureData && String(job.signature.signatureData).startsWith('data:image/') ? `
+    <div style="margin-top:18px;padding-top:12px;border-top:1px solid #e5e7eb;">
+      <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#374151;margin-bottom:6px;">Client E-Signature (${job.signature.clientName || 'Client'})</div>
+      <img src="${job.signature.signatureData}" alt="Client Signature" style="max-height:64px;border:1px solid #e5e7eb;padding:4px;background:#fff;" />
+    </div>` : ''}
 
     <div class="page-footer">Page 1 of ${totalPages}</div>
   </div>

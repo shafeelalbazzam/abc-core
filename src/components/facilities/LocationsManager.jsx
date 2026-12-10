@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Building2,
   MapPin,
@@ -27,12 +27,16 @@ import {
   deleteFlatFromSupabase,
   syncCommonAreaToSupabase,
   deleteCommonAreaFromSupabase,
+  COMMON_AREA_SECTIONS as COMMON_AREA_SUGGESTIONS,
 } from '../../services/facilitiesService';
+import { useConfirmDialog } from '../../utils/useConfirmDialog';
+import { SearchableCombobox } from './CreateJobModal';
 
 export default function LocationsManager({
   clusters,
   buildings,
   units,
+  clients = [],
   commonAreas,
   supervisors,
   onUpdateClusters,
@@ -41,11 +45,23 @@ export default function LocationsManager({
   onUpdateCommonAreas,
   onShowToast,
 }) {
-  const [activeSubTab, setActiveSubTab] = useState('buildings'); // 'buildings' | 'units' | 'clusters' | 'common_areas'
+  const { confirm, dialog } = useConfirmDialog();
+  const [activeSubTab, setActiveSubTab] = useState('clusters'); // clusters -> buildings -> units -> common areas
   const [searchQuery, setSearchQuery] = useState('');
+  const siteLeads = supervisors.filter((staff) => {
+    const role = String(staff.role || '').toUpperCase().replace(/[\s_-]+/g, '');
+    const title = String(staff.title || staff.roleTitle || '').toUpperCase().replace(/[\s_-]+/g, '');
+    return (
+      role.includes('ENGINEER') ||
+      role.includes('SUPERVISOR') ||
+      title.includes('ENGINEER') ||
+      title.includes('SUPERVISOR')
+    );
+  });
 
   // Modal / Form States
   const [showAddCluster, setShowAddCluster] = useState(false);
+  const [editingCluster, setEditingCluster] = useState(null);
   const [newCluster, setNewCluster] = useState({ name: '', code: '' });
 
   const [showAddBuilding, setShowAddBuilding] = useState(false);
@@ -54,7 +70,7 @@ export default function LocationsManager({
     clusterId: clusters[0]?.id || '',
     buildingNumber: '',
     name: '',
-    supervisorId: supervisors[0]?.id || '',
+    supervisorId: siteLeads[0]?.id || '',
   });
 
   const [showAddUnit, setShowAddUnit] = useState(false);
@@ -62,6 +78,7 @@ export default function LocationsManager({
   const [unitForm, setUnitForm] = useState({
     buildingId: buildings[0]?.id || '',
     unitNumber: '',
+    clientId: '',
     clientName: '',
     clientPhone: '',
     clientEmail: '',
@@ -69,36 +86,121 @@ export default function LocationsManager({
   });
 
   const [newCommonArea, setNewCommonArea] = useState('');
+  const [editingArea, setEditingArea] = useState(null);
+  const [editingAreaValue, setEditingAreaValue] = useState('');
+  const clusterFormRef = useRef(null);
+  const buildingFormRef = useRef(null);
+  const unitFormRef = useRef(null);
+
+  useEffect(() => {
+    const onVoiceCommand = (e) => {
+      const intent = e?.detail;
+      if (!intent) return;
+      if (intent.action === 'open_create_cluster') {
+        handleOpenAddCluster();
+      } else if (intent.action === 'open_create_building') {
+        handleOpenAddBuilding();
+      } else if (intent.action === 'open_create_unit') {
+        handleOpenAddUnit();
+      } else if (intent.action === 'fill_form' && intent.fields) {
+        const f = intent.fields;
+        if (showAddCluster) {
+          setNewCluster((prev) => ({
+            ...prev,
+            ...(f.name ? { name: f.name } : {}),
+            ...(f.code ? { code: f.code.toUpperCase() } : {}),
+          }));
+        } else if (showAddBuilding) {
+          setBldForm((prev) => ({
+            ...prev,
+            ...(f.name ? { name: f.name } : {}),
+            ...(f.code || f.flatNumber ? { buildingNumber: f.code || f.flatNumber } : {}),
+          }));
+        } else if (showAddUnit) {
+          setUnitForm((prev) => ({
+            ...prev,
+            ...(f.flatNumber || f.code ? { unitNumber: f.flatNumber || f.code } : {}),
+            ...(f.clientName || f.name ? { clientId: '', clientName: f.clientName || f.name } : {}),
+            ...(f.phone || f.clientPhone ? { clientPhone: f.phone || f.clientPhone } : {}),
+            ...(f.email || f.clientEmail ? { clientEmail: f.email || f.clientEmail } : {}),
+          }));
+        }
+      } else if (intent.action === 'submit_form') {
+        if (showAddCluster) clusterFormRef.current?.requestSubmit();
+        else if (showAddBuilding) buildingFormRef.current?.requestSubmit();
+        else if (showAddUnit) unitFormRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, [showAddCluster, showAddBuilding, showAddUnit]);
 
   // ================= CLUSTER ACTIONS =================
-  const handleSaveCluster = (e) => {
+  const handleOpenAddCluster = () => {
+    setEditingCluster(null);
+    setNewCluster({ name: '', code: '' });
+    setShowAddCluster(true);
+  };
+
+  const handleOpenEditCluster = (cluster) => {
+    setEditingCluster(cluster);
+    setNewCluster({ name: cluster.name || '', code: cluster.code || '' });
+    setShowAddCluster(true);
+  };
+
+  const handleSaveCluster = async (e) => {
     e.preventDefault();
     if (!newCluster.name.trim() || !newCluster.code.trim()) return;
 
-    const id = `cluster_${Date.now()}`;
-    const item = {
-      id,
-      name: newCluster.name.trim(),
-      code: newCluster.code.trim().toUpperCase(),
-      isActive: true,
-    };
+    const item = editingCluster
+      ? {
+          ...editingCluster,
+          name: newCluster.name.trim(),
+          code: newCluster.code.trim().toUpperCase(),
+        }
+      : {
+          id: `cluster_${Date.now()}`,
+          name: newCluster.name.trim(),
+          code: newCluster.code.trim().toUpperCase(),
+          isActive: true,
+        };
 
-    const next = [...clusters, item];
+    const sync = await syncClusterToSupabase(item);
+    if (!sync.success && !sync.localOnly) {
+      onShowToast?.(`Cluster was not saved: ${sync.error || 'Supabase rejected the request.'}`, 'error');
+      return;
+    }
+
+    const next = editingCluster
+      ? clusters.map((c) => (c.id === item.id ? item : c))
+      : [...clusters, item];
     onUpdateClusters(next);
-    syncClusterToSupabase(item);
-    onShowToast?.(`Cluster "${item.name}" created`, 'success');
+    onShowToast?.(
+      sync.success
+        ? `Cluster "${item.name}" ${editingCluster ? 'updated' : 'created'}`
+        : `Cluster "${item.name}" saved on this device only.`,
+      sync.success ? 'success' : 'warning'
+    );
 
     setNewCluster({ name: '', code: '' });
+    setEditingCluster(null);
     setShowAddCluster(false);
   };
 
-  const handleDeleteCluster = (clusterId) => {
+  const handleDeleteCluster = async (clusterId) => {
     if (clusters.length <= 1) {
       onShowToast?.('At least one cluster must remain.', 'error');
       return;
     }
     const target = clusters.find((c) => c.id === clusterId);
-    if (!window.confirm(`Delete cluster "${target?.name}"?`)) return;
+    const confirmed = await confirm({
+      title: 'Delete cluster?',
+      message: `Delete cluster "${target?.name}"?`,
+      confirmText: 'Delete cluster',
+      variant: 'danger',
+      icon: 'trash',
+    });
+    if (!confirmed) return;
 
     const next = clusters.filter((c) => c.id !== clusterId);
     onUpdateClusters(next);
@@ -108,12 +210,17 @@ export default function LocationsManager({
 
   // ================= BUILDING ACTIONS =================
   const handleOpenAddBuilding = () => {
+    if (clusters.length === 0) {
+      onShowToast?.('Create a cluster before adding a building.', 'warning');
+      setActiveSubTab('clusters');
+      return;
+    }
     setEditingBuilding(null);
     setBldForm({
-      clusterId: clusters[0]?.id || 'cluster_2',
+      clusterId: clusters[0]?.id || '',
       buildingNumber: '',
       name: '',
-      supervisorId: supervisors[0]?.id || 'sup_1',
+      supervisorId: siteLeads[0]?.id || '',
     });
     setShowAddBuilding(true);
   };
@@ -124,55 +231,84 @@ export default function LocationsManager({
       clusterId: bld.clusterId,
       buildingNumber: bld.buildingNumber,
       name: bld.name,
-      supervisorId: bld.supervisorId || supervisors[0]?.id || 'sup_1',
+      supervisorId: bld.supervisorId || siteLeads[0]?.id || '',
     });
     setShowAddBuilding(true);
   };
 
-  const handleSaveBuilding = (e) => {
+  const handleSaveBuilding = async (e) => {
     e.preventDefault();
-    if (!bldForm.name.trim() || !bldForm.buildingNumber.trim()) return;
+    if (!bldForm.clusterId || !bldForm.name.trim() || !bldForm.buildingNumber.trim()) {
+      onShowToast?.('Select a cluster and enter the building name and code.', 'warning');
+      return;
+    }
 
-    const supervisor = supervisors.find((s) => s.id === bldForm.supervisorId);
+    const supervisor = siteLeads.find((s) => String(s.id) === String(bldForm.supervisorId));
+    const cluster = clusters.find((c) => String(c.id) === String(bldForm.clusterId));
 
     if (editingBuilding) {
       const updated = {
         ...editingBuilding,
         clusterId: bldForm.clusterId,
+        clusterName: cluster?.name || '',
+        clusterCode: cluster?.code || '',
         buildingNumber: bldForm.buildingNumber.trim(),
         name: bldForm.name.trim(),
         supervisorId: bldForm.supervisorId,
-        supervisorName: supervisor?.name || 'Assigned Supervisor',
+        supervisorName: supervisor?.name || 'Not assigned',
       };
       const next = buildings.map((b) => (b.id === updated.id ? updated : b));
+      const sync = await syncBuildingToSupabase(updated);
+      if (!sync.success && !sync.localOnly) {
+        onShowToast?.(`Building was not saved: ${sync.error || 'Supabase rejected the request.'}`, 'error');
+        return;
+      }
       onUpdateBuildings(next);
-      syncBuildingToSupabase(updated);
-      onShowToast?.(`Building "${updated.name}" updated`, 'success');
+      onShowToast?.(
+        sync.success ? `Building "${updated.name}" updated` : `Building "${updated.name}" updated on this device only.`,
+        sync.success ? 'success' : 'warning'
+      );
     } else {
       const newBld = {
         id: `bld_${Date.now()}`,
         clusterId: bldForm.clusterId,
+        clusterName: cluster?.name || '',
+        clusterCode: cluster?.code || '',
         buildingNumber: bldForm.buildingNumber.trim(),
         name: bldForm.name.trim(),
         supervisorId: bldForm.supervisorId,
-        supervisorName: supervisor?.name || 'Assigned Supervisor',
+        supervisorName: supervisor?.name || 'Not assigned',
       };
       const next = [...buildings, newBld];
+      const sync = await syncBuildingToSupabase(newBld);
+      if (!sync.success && !sync.localOnly) {
+        onShowToast?.(`Building was not added: ${sync.error || 'Supabase rejected the request.'}`, 'error');
+        return;
+      }
       onUpdateBuildings(next);
-      syncBuildingToSupabase(newBld);
-      onShowToast?.(`Building "${newBld.name}" registered`, 'success');
+      onShowToast?.(
+        sync.success ? `Building "${newBld.name}" registered` : `Building "${newBld.name}" saved on this device only.`,
+        sync.success ? 'success' : 'warning'
+      );
     }
 
     setShowAddBuilding(false);
   };
 
-  const handleDeleteBuilding = (bldId) => {
+  const handleDeleteBuilding = async (bldId) => {
     if (buildings.length <= 1) {
       onShowToast?.('At least one building must remain in directory.', 'error');
       return;
     }
     const target = buildings.find((b) => b.id === bldId);
-    if (!window.confirm(`Delete building "${target?.name}"?`)) return;
+    const confirmed = await confirm({
+      title: 'Delete building?',
+      message: `Delete building "${target?.name}"?`,
+      confirmText: 'Delete building',
+      variant: 'danger',
+      icon: 'trash',
+    });
+    if (!confirmed) return;
 
     const next = buildings.filter((b) => b.id !== bldId);
     onUpdateBuildings(next);
@@ -182,10 +318,16 @@ export default function LocationsManager({
 
   // ================= UNIT / FLAT ACTIONS =================
   const handleOpenAddUnit = () => {
+    if (buildings.length === 0) {
+      onShowToast?.('Add a building before registering a flat.', 'warning');
+      setActiveSubTab('buildings');
+      return;
+    }
     setEditingUnit(null);
     setUnitForm({
-      buildingId: buildings[0]?.id || 'b_p528',
+      buildingId: buildings[0]?.id || '',
       unitNumber: '',
+      clientId: '',
       clientName: '',
       clientPhone: '',
       clientEmail: '',
@@ -199,6 +341,7 @@ export default function LocationsManager({
     setUnitForm({
       buildingId: u.buildingId,
       unitNumber: u.unitNumber,
+      clientId: u.clientId || clients.find((client) => client.name === u.clientName)?.id || '',
       clientName: u.clientName || '',
       clientPhone: u.clientPhone || '',
       clientEmail: u.clientEmail || '',
@@ -207,9 +350,12 @@ export default function LocationsManager({
     setShowAddUnit(true);
   };
 
-  const handleSaveUnit = (e) => {
+  const handleSaveUnit = async (e) => {
     e.preventDefault();
-    if (!unitForm.unitNumber.trim()) return;
+    if (!unitForm.buildingId || !unitForm.unitNumber.trim()) {
+      onShowToast?.('Select a building and enter the flat number.', 'warning');
+      return;
+    }
 
     const bld = buildings.find((b) => b.id === unitForm.buildingId);
 
@@ -217,6 +363,7 @@ export default function LocationsManager({
       const updated = {
         ...editingUnit,
         buildingId: unitForm.buildingId,
+        clientId: unitForm.clientId || null,
         buildingName: bld?.name || 'Building',
         unitNumber: unitForm.unitNumber.trim(),
         clientName: unitForm.clientName.trim(),
@@ -226,12 +373,16 @@ export default function LocationsManager({
       };
       const next = units.map((u) => (u.id === updated.id ? updated : u));
       onUpdateUnits(next);
-      syncFlatToSupabase(updated);
-      onShowToast?.(`Unit "${updated.unitNumber}" updated`, 'success');
+      const sync = await syncFlatToSupabase(updated);
+      onShowToast?.(
+        sync.success ? `Unit "${updated.unitNumber}" updated` : `Unit saved locally; Supabase sync failed: ${sync.error || 'check connection/schema.'}`,
+        sync.success ? 'success' : 'warning'
+      );
     } else {
       const newUnit = {
         id: `unit_${Date.now()}`,
         buildingId: unitForm.buildingId,
+        clientId: unitForm.clientId || null,
         buildingName: bld?.name || 'Building',
         unitNumber: unitForm.unitNumber.trim(),
         clientName: unitForm.clientName.trim(),
@@ -242,16 +393,26 @@ export default function LocationsManager({
       };
       const next = [...units, newUnit];
       onUpdateUnits(next);
-      syncFlatToSupabase(newUnit);
-      onShowToast?.(`Unit "${newUnit.unitNumber}" created in ${bld?.name}`, 'success');
+      const sync = await syncFlatToSupabase(newUnit);
+      onShowToast?.(
+        sync.success ? `Unit "${newUnit.unitNumber}" created in ${bld?.name}` : `Unit saved locally; Supabase sync failed: ${sync.error || 'check connection/schema.'}`,
+        sync.success ? 'success' : 'warning'
+      );
     }
 
     setShowAddUnit(false);
   };
 
-  const handleDeleteUnit = (unitId) => {
+  const handleDeleteUnit = async (unitId) => {
     const target = units.find((u) => u.id === unitId);
-    if (!window.confirm(`Delete unit "${target?.unitNumber}"?`)) return;
+    const confirmed = await confirm({
+      title: 'Delete unit?',
+      message: `Delete unit "${target?.unitNumber}"?`,
+      confirmText: 'Delete unit',
+      variant: 'danger',
+      icon: 'trash',
+    });
+    if (!confirmed) return;
 
     const next = units.filter((u) => u.id !== unitId);
     onUpdateUnits(next);
@@ -277,11 +438,25 @@ export default function LocationsManager({
     setNewCommonArea('');
   };
 
-  const handleDeleteCommonArea = (areaName) => {
-    if (commonAreas.length <= 1) {
-      onShowToast?.('At least one common area must remain', 'error');
+  const handleSaveEditCommonArea = async (oldName) => {
+    const trimmed = editingAreaValue.trim();
+    if (!trimmed) return;
+    if (trimmed !== oldName && commonAreas.includes(trimmed)) {
+      onShowToast?.('Common area already exists', 'error');
       return;
     }
+    const next = commonAreas.map((a) => (a === oldName ? trimmed : a));
+    onUpdateCommonAreas(next);
+    if (trimmed !== oldName) {
+      await deleteCommonAreaFromSupabase(oldName);
+      await syncCommonAreaToSupabase(trimmed);
+    }
+    setEditingArea(null);
+    setEditingAreaValue('');
+    onShowToast?.(`Section updated to "${trimmed}"`, 'success');
+  };
+
+  const handleDeleteCommonArea = (areaName) => {
     const next = commonAreas.filter((a) => a !== areaName);
     onUpdateCommonAreas(next);
     deleteCommonAreaFromSupabase(areaName);
@@ -294,9 +469,9 @@ export default function LocationsManager({
       <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2 overflow-x-auto">
           {[
+            { id: 'clusters', label: `Cluster Zones (${clusters.length})` },
             { id: 'buildings', label: `Towers & Buildings (${buildings.length})` },
             { id: 'units', label: `Residential Units & Flats (${units.length})` },
-            { id: 'clusters', label: `Cluster Zones (${clusters.length})` },
             { id: 'common_areas', label: `Common Area Sections (${commonAreas.length})` },
           ].map((tab) => (
             <button
@@ -317,6 +492,8 @@ export default function LocationsManager({
           {activeSubTab === 'buildings' && (
             <button
               onClick={handleOpenAddBuilding}
+              disabled={clusters.length === 0}
+              title={clusters.length === 0 ? 'Add a cluster first' : 'Add a building'}
               className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -334,7 +511,7 @@ export default function LocationsManager({
           )}
           {activeSubTab === 'clusters' && (
             <button
-              onClick={() => setShowAddCluster(true)}
+              onClick={handleOpenAddCluster}
               className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -391,7 +568,7 @@ export default function LocationsManager({
 
                 <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 space-y-1">
                   <div className="flex items-center justify-between text-neutral-500 text-[11px]">
-                    <span>Lead Supervisor:</span>
+                    <span>Managed by:</span>
                     <strong className="text-neutral-800 dark:text-neutral-200">{b.supervisorName || 'Pending'}</strong>
                   </div>
                   <div className="flex items-center justify-between text-neutral-500 text-[11px]">
@@ -486,13 +663,22 @@ export default function LocationsManager({
                   <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900">
                     {c.code}
                   </span>
-                  <button
-                    onClick={() => handleDeleteCluster(c.id)}
-                    className="p-1 text-neutral-400 hover:text-rose-500 transition-colors"
-                    title="Delete Cluster"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => handleOpenEditCluster(c)}
+                      className="p-1 text-neutral-400 hover:text-blue-500 transition-colors"
+                      title="Edit Cluster"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteCluster(c.id)}
+                      className="p-1 text-neutral-400 hover:text-rose-500 transition-colors"
+                      title="Delete Cluster"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <h4 className="font-bold text-neutral-900 dark:text-white text-sm">
@@ -536,22 +722,100 @@ export default function LocationsManager({
             </button>
           </form>
 
-          <div className="flex flex-wrap gap-2 pt-2">
-            {commonAreas.map((area, idx) => (
-              <span
-                key={idx}
-                className="px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 font-medium flex items-center gap-2 group"
-              >
-                <span>{area}</span>
+          {/* Quick Suggestions at Add Time */}
+          <div className="space-y-1.5 pt-1">
+            <span className="text-[11px] font-mono text-neutral-500 block">
+              Quick Suggestions (click to fill &amp; add):
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {COMMON_AREA_SUGGESTIONS.filter((s) => !commonAreas.includes(s)).map((sug) => (
                 <button
+                  key={sug}
                   type="button"
-                  onClick={() => handleDeleteCommonArea(area)}
-                  className="text-neutral-400 hover:text-rose-500 transition-colors"
+                  onClick={() => setNewCommonArea(sug)}
+                  className="px-2.5 py-1 rounded-lg border border-dashed border-blue-300 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-[11px] font-medium transition-colors"
                 >
-                  <X className="w-3 h-3" />
+                  + {sug}
                 </button>
-              </span>
-            ))}
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-2">
+            {commonAreas.length === 0 ? (
+              <p className="text-xs text-neutral-400 italic py-2">
+                No common areas saved in database yet. Type a name above or click a suggestion to add.
+              </p>
+            ) : (
+              commonAreas.map((area, idx) =>
+                editingArea === area ? (
+                  <span
+                    key={idx}
+                    className="px-2 py-1 rounded-xl border border-blue-400 bg-blue-50/70 dark:bg-blue-950/40 flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={editingAreaValue}
+                      onChange={(e) => setEditingAreaValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSaveEditCommonArea(area);
+                        } else if (e.key === 'Escape') {
+                          setEditingArea(null);
+                          setEditingAreaValue('');
+                        }
+                      }}
+                      autoFocus
+                      className="px-2 py-0.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-xs text-neutral-900 dark:text-white w-44 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveEditCommonArea(area)}
+                      className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingArea(null);
+                        setEditingAreaValue('');
+                      }}
+                      className="text-neutral-400 hover:text-neutral-600"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                ) : (
+                  <span
+                    key={idx}
+                    className="px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 font-medium flex items-center gap-2 group"
+                  >
+                    <span>{area}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingArea(area);
+                        setEditingAreaValue(area);
+                      }}
+                      title="Edit Common Area"
+                      className="text-neutral-400 hover:text-blue-500 transition-colors"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCommonArea(area)}
+                      title="Delete Common Area"
+                      className="text-neutral-400 hover:text-rose-500 transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )
+              )
+            )}
           </div>
         </div>
       )}
@@ -560,12 +824,13 @@ export default function LocationsManager({
       {showAddCluster && (
         <div className="fixed inset-0 z-50 bg-neutral-900/70 backdrop-blur-sm flex items-center justify-center p-4">
           <form
+            ref={clusterFormRef}
             onSubmit={handleSaveCluster}
             className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 text-xs"
           >
             <div className="flex items-center justify-between pb-2 border-b border-neutral-200 dark:border-neutral-800">
               <h3 className="font-bold text-sm text-neutral-900 dark:text-white">
-                Add New Cluster Zone
+                {editingCluster ? 'Edit Cluster Zone' : 'Add New Cluster Zone'}
               </h3>
               <button
                 type="button"
@@ -609,7 +874,7 @@ export default function LocationsManager({
                 type="submit"
                 className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
               >
-                Create Cluster
+                {editingCluster ? 'Update Cluster' : 'Create Cluster'}
               </button>
             </div>
           </form>
@@ -620,6 +885,7 @@ export default function LocationsManager({
       {showAddBuilding && (
         <div className="fixed inset-0 z-50 bg-neutral-900/70 backdrop-blur-sm flex items-center justify-center p-4">
           <form
+            ref={buildingFormRef}
             onSubmit={handleSaveBuilding}
             className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 text-xs"
           >
@@ -636,18 +902,20 @@ export default function LocationsManager({
               </button>
             </div>
             <div>
-              <label className="block text-neutral-500 font-mono mb-1">Cluster Zone:</label>
-              <select
+              <SearchableCombobox
+                label="Cluster Zone:"
                 value={bldForm.clusterId}
-                onChange={(e) => setBldForm({ ...bldForm, clusterId: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
-              >
-                {clusters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.code})
-                  </option>
-                ))}
-              </select>
+                onChange={(clusterId) => setBldForm({ ...bldForm, clusterId })}
+                options={clusters.map((cluster) => ({
+                  value: cluster.id,
+                  label: `${cluster.name} (${cluster.code})`,
+                  sublabel: cluster.code,
+                }))}
+                placeholder="Search a cluster..."
+                searchPlaceholder="Filter clusters..."
+                allowCreate={false}
+                required
+              />
             </div>
             <div>
               <label className="block text-neutral-500 font-mono mb-1">Building Number / Code:</label>
@@ -672,18 +940,19 @@ export default function LocationsManager({
               />
             </div>
             <div>
-              <label className="block text-neutral-500 font-mono mb-1">Assigned Lead Supervisor:</label>
-              <select
+              <SearchableCombobox
+                label="Managed by site engineer / supervisor:"
                 value={bldForm.supervisorId}
-                onChange={(e) => setBldForm({ ...bldForm, supervisorId: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
-              >
-                {supervisors.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.specialty})
-                  </option>
-                ))}
-              </select>
+                onChange={(supervisorId) => setBldForm({ ...bldForm, supervisorId })}
+                options={siteLeads.map((staff) => ({
+                  value: staff.id,
+                  label: staff.name,
+                  sublabel: `${staff.role || staff.title || 'Site Supervisor'}${staff.specialty ? ` • ${staff.specialty}` : ''}`,
+                }))}
+                placeholder={siteLeads.length ? 'Search staff directory...' : 'No site engineers or supervisors in staff directory'}
+                searchPlaceholder="Filter site engineers and supervisors..."
+                allowCreate={false}
+              />
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -708,6 +977,7 @@ export default function LocationsManager({
       {showAddUnit && (
         <div className="fixed inset-0 z-50 bg-neutral-900/70 backdrop-blur-sm flex items-center justify-center p-4">
           <form
+            ref={unitFormRef}
             onSubmit={handleSaveUnit}
             className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 text-xs"
           >
@@ -724,18 +994,20 @@ export default function LocationsManager({
               </button>
             </div>
             <div>
-              <label className="block text-neutral-500 font-mono mb-1">Building Location:</label>
-              <select
+              <SearchableCombobox
+                label="Building Location:"
                 value={unitForm.buildingId}
-                onChange={(e) => setUnitForm({ ...unitForm, buildingId: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
-              >
-                {buildings.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.buildingNumber})
-                  </option>
-                ))}
-              </select>
+                onChange={(buildingId) => setUnitForm({ ...unitForm, buildingId })}
+                options={buildings.map((building) => ({
+                  value: building.id,
+                  label: `${building.name} (${building.buildingNumber})`,
+                  sublabel: clusters.find((cluster) => cluster.id === building.clusterId)?.name || '',
+                }))}
+                placeholder="Search a building..."
+                searchPlaceholder="Filter buildings..."
+                allowCreate={false}
+                required
+              />
             </div>
             <div>
               <label className="block text-neutral-500 font-mono mb-1">Unit / Flat Number:</label>
@@ -748,38 +1020,107 @@ export default function LocationsManager({
                 className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono"
               />
             </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono text-neutral-500">Client Assignment:</span>
+                {unitForm.clientId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setUnitForm((current) => ({
+                        ...current,
+                        clientId: '',
+                        clientName: '',
+                        clientPhone: '',
+                        clientEmail: '',
+                        contractType: 'AMC',
+                      }))
+                    }
+                    className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Clear &amp; Enter Manually
+                  </button>
+                )}
+              </div>
+              <SearchableCombobox
+                label="Select Client from Directory (optional):"
+                value={unitForm.clientId}
+                onChange={(clientId) => {
+                  const client = clients.find((entry) => String(entry.id) === String(clientId));
+                  setUnitForm((current) => ({
+                    ...current,
+                    clientId,
+                    clientName: client?.name || '',
+                    clientPhone: client?.phone || '',
+                    clientEmail: client?.email || '',
+                    contractType: client?.contractType || current.contractType || 'AMC',
+                  }));
+                }}
+                options={clients.map((client) => ({
+                  value: client.id,
+                  label: client.name,
+                  sublabel: [client.phone, client.email].filter(Boolean).join(' • '),
+                }))}
+                placeholder={clients.length ? 'Search saved clients (or leave empty to type manually)...' : 'No saved clients — enter details below'}
+                searchPlaceholder="Filter clients..."
+                allowCreate={false}
+              />
+              {unitForm.clientId && (
+                <p className="text-[10px] text-amber-600 dark:text-amber-400 font-mono">
+                  Locked to selected client from Directory. Click &quot;Clear &amp; Enter Manually&quot; to edit manually.
+                </p>
+              )}
+            </div>
             <div>
               <label className="block text-neutral-500 font-mono mb-1">Resident / Client Full Name:</label>
               <input
                 type="text"
                 placeholder="e.g. Mr. Ahmed Al-Bazzam"
                 value={unitForm.clientName}
+                readOnly={Boolean(unitForm.clientId)}
+                disabled={Boolean(unitForm.clientId)}
                 onChange={(e) => setUnitForm({ ...unitForm, clientName: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
+                className={`w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white ${unitForm.clientId ? 'opacity-70 cursor-not-allowed' : ''}`}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label className="block text-neutral-500 font-mono mb-1">Phone Number:</label>
                 <input
                   type="text"
                   placeholder="+971 50..."
                   value={unitForm.clientPhone}
+                  readOnly={Boolean(unitForm.clientId)}
+                  disabled={Boolean(unitForm.clientId)}
                   onChange={(e) => setUnitForm({ ...unitForm, clientPhone: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono"
+                  className={`w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono ${unitForm.clientId ? 'opacity-70 cursor-not-allowed' : ''}`}
                 />
               </div>
               <div>
-                <label className="block text-neutral-500 font-mono mb-1">Contract Type:</label>
-                <select
-                  value={unitForm.contractType}
-                  onChange={(e) => setUnitForm({ ...unitForm, contractType: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white"
-                >
-                  <option value="AMC">AMC</option>
-                  <option value="Work Order">Work Order</option>
-                </select>
+                <label className="block text-neutral-500 font-mono mb-1">Email Address:</label>
+                <input
+                  type="email"
+                  value={unitForm.clientEmail}
+                  readOnly={Boolean(unitForm.clientId)}
+                  disabled={Boolean(unitForm.clientId)}
+                  onChange={(e) => setUnitForm({ ...unitForm, clientEmail: e.target.value })}
+                  placeholder="name@example.com"
+                  className={`w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white ${unitForm.clientId ? 'opacity-70 cursor-not-allowed' : ''}`}
+                />
               </div>
+            </div>
+            <div>
+              <label className="block text-neutral-500 font-mono mb-1">Contract Type:</label>
+              <select
+                value={unitForm.contractType}
+                disabled={Boolean(unitForm.clientId)}
+                onChange={(e) => setUnitForm({ ...unitForm, contractType: e.target.value })}
+                className={`w-full px-3 py-2 rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white ${unitForm.clientId ? 'opacity-70 cursor-not-allowed' : ''}`}
+              >
+                <option value="AMC">AMC</option>
+                <option value="Work Order">Work Order</option>
+                <option value="Contractual">Contractual</option>
+              </select>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -799,6 +1140,7 @@ export default function LocationsManager({
           </form>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

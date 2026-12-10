@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { showAppToast } from '../../utils/showAppToast';
 import {
   Handshake,
   Plus,
@@ -77,7 +78,7 @@ export default function PartnersTab({
 
   const processFile = (file) => {
     if (!file.type.startsWith('image/')) {
-      alert('Please select an image file (PNG, JPG, SVG, WebP).');
+      showAppToast('Please select an image file (PNG, JPG, SVG, WebP).');
       return;
     }
     const reader = new FileReader();
@@ -286,7 +287,7 @@ export default function PartnersTab({
             </div>
 
             {/* Modal Form: Exactly 4 Fields */}
-            <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+            <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-5 max-h-[80dvh] overflow-y-auto">
               {/* Field 1: Company Name */}
               <div>
                 <label className="block text-xs font-mono font-bold text-neutral-700 dark:text-neutral-300 uppercase mb-1.5">

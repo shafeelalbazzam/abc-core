@@ -137,7 +137,7 @@ export default function QuotationModal({
         </div>
 
         {/* Content */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-5 text-xs">
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-xs">
           <div>
             <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">
               Quotation Title & Scope Description:

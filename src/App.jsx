@@ -18,21 +18,23 @@ import ConfirmDialog from './components/common/ConfirmDialog';
 import LoginScreen from './components/auth/LoginScreen';
 import WellnessBreakReminder from './components/common/WellnessBreakReminder';
 import FacilitiesConsole from './components/facilities/FacilitiesConsole';
+import GlobalVoiceAssistant from './components/common/GlobalVoiceAssistant';
+import FacilitiesRoleDashboard from './components/dashboard/FacilitiesRoleDashboard';
+import { canAccessAppTab, getAppAccessRole, getDefaultAppTab } from './utils/appAccess';
+import { getProfileAvatar } from './utils/defaultAvatar';
 
-import {
-  initialMetrics,
-  initialTickets,
-  initialCmsPages,
-  initialBanners,
-  initialArticles,
-  initialMedia,
-  initialTeam,
-  initialKbArticles,
-  navigationLinks as initialNavLinks,
-  initialServices,
-  initialCareers,
-  initialTrustedPartners
-} from './data/mockData';
+const DEFAULT_METRICS = {
+  activeTickets: 0,
+  unassignedTickets: 0,
+  resolvedToday: 0,
+  avgResponseTime: '0 min',
+  slaCompliance: '100%',
+  publishedServices: 0,
+  openCareers: 0,
+  trustedPartners: 0,
+  systemStatus: 'All Systems Operational',
+  lastWebsiteDeploy: 'Never',
+};
 
 
 
@@ -57,7 +59,8 @@ import {
   deletePartnerFromSupabase,
   fetchTeamMembersFromSupabase,
   syncTeamMemberToSupabase,
-  deleteTeamMemberFromSupabase
+  deleteTeamMemberFromSupabase,
+  fetchAllAppSettingsFromSupabase,
 } from './services/supabaseService';
 
 export default function App() {
@@ -71,33 +74,12 @@ export default function App() {
     }
   });
 
-  const isITDept = (user) => {
-    if (!user) return false;
-    const d = (user.department || '').toLowerCase().trim();
-    const r = (user.role || '').toLowerCase().trim();
-    return (
-      user.role === 'admin' ||
-      d === 'it' ||
-      d === 'it department' ||
-      d.includes('it department') ||
-      d.startsWith('it') ||
-      r.includes('it') ||
-      r.includes('admin') ||
-      r.includes('site engineer') ||
-      r === 'it_support'
-    );
-  };
-
-  const isITAdmin = Boolean(
-    currentUser && (
-      currentUser.role === 'admin' ||
-      (currentUser.role && currentUser.role.toLowerCase().includes('administrator')) ||
-      (currentUser.email && currentUser.email.toLowerCase().startsWith('admin@'))
-    )
-  );
+  const appAccessRole = getAppAccessRole(currentUser);
+  const isITDept = (user) => ['ADMIN', 'IT'].includes(getAppAccessRole(user));
+  const isITAdmin = appAccessRole === 'ADMIN';
 
   const [activeTab, setActiveTab] = useState(() => {
-    return currentUser?.role === 'employee' && !isITDept(currentUser) ? 'portal' : 'dashboard';
+    return getDefaultAppTab(currentUser);
   });
 
   const [cmsSubTab, setCmsSubTab] = useState('services');
@@ -112,22 +94,22 @@ export default function App() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   // Core Data States
-  const [metrics, setMetrics] = useState(initialMetrics);
-  const [tickets, setTickets] = useState(initialTickets);
-  const [services, setServices] = useState(initialServices);
-  const [careers, setCareers] = useState(initialCareers);
+  const [metrics, setMetrics] = useState(DEFAULT_METRICS);
+  const [tickets, setTickets] = useState([]);
+  const [services, setServices] = useState([]);
+  const [careers, setCareers] = useState([]);
   const [trustedPartners, setTrustedPartners] = useState(() => {
     try {
       const saved = localStorage.getItem('abc_trusted_partners');
-      return saved ? JSON.parse(saved) : initialTrustedPartners;
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return initialTrustedPartners;
+      return [];
     }
   });
-  const [cmsPages, setCmsPages] = useState(initialCmsPages);
-  const [banners, setBanners] = useState(initialBanners);
-  const [articles, setArticles] = useState(initialArticles);
-  const [media, setMedia] = useState(initialMedia);
+  const [cmsPages, setCmsPages] = useState([]);
+  const [banners, setBanners] = useState([]);
+  const [articles, setArticles] = useState([]);
+  const [media, setMedia] = useState([]);
   const [teamMembers, setTeamMembers] = useState(() => {
     try {
       const saved = localStorage.getItem('abc_team_members');
@@ -203,7 +185,7 @@ export default function App() {
         }
       ];
     } catch {
-      return initialTeam;
+      return [];
     }
   });
 
@@ -227,8 +209,8 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageTeam);
   }, []);
 
-  const [kbArticles, setKbArticles] = useState(initialKbArticles);
-  const [navigationLinks, setNavigationLinks] = useState(initialNavLinks);
+  const [kbArticles, setKbArticles] = useState([]);
+  const [navigationLinks, setNavigationLinks] = useState([]);
 
 
 
@@ -363,16 +345,12 @@ export default function App() {
     } catch { }
   }, [trustedPartners]);
 
-  // Ensure non-employee accounts cannot stay on employee portal, and non-admin cannot stay on settings/team
+  // Keep the active route inside the signed-in user's allowed sections.
   useEffect(() => {
-    if (currentUser && (currentUser.role !== 'employee' || isITDept(currentUser)) && activeTab === 'portal') {
-      setActiveTab('dashboard');
+    if (currentUser && !canAccessAppTab(currentUser, activeTab)) {
+      setActiveTab(getDefaultAppTab(currentUser));
     }
-    // Non-admin roles redirected away from admin-only tabs
-    if (currentUser && !isITAdmin && (activeTab === 'settings' || activeTab === 'team')) {
-      setActiveTab('dashboard');
-    }
-  }, [currentUser, activeTab, isITAdmin]);
+  }, [currentUser, activeTab]);
 
   // Track Supabase configuration version
   const [supabaseVersion, setSupabaseVersion] = useState(0);
@@ -435,7 +413,8 @@ export default function App() {
           fetchServicesFromSupabase(),
           fetchCareersFromSupabase(),
           fetchPartnersFromSupabase(),
-          fetchTeamMembersFromSupabase()
+          fetchTeamMembersFromSupabase(),
+          fetchAllAppSettingsFromSupabase(),
         ]);
 
         if (remoteTickets && remoteTickets.length > 0) setTickets(remoteTickets);
@@ -545,6 +524,12 @@ export default function App() {
     }, 4000);
   };
 
+  useEffect(() => {
+    const handleAppToast = (event) => showToast(event.detail || {});
+    window.addEventListener('abc:app-toast', handleAppToast);
+    return () => window.removeEventListener('abc:app-toast', handleAppToast);
+  }, []);
+
   // Auth Handlers
   const handleLogin = (user) => {
     setCurrentUser(user);
@@ -553,13 +538,7 @@ export default function App() {
     } catch { }
 
     // Auto-navigate to appropriate home tab based on role
-    if (user.role === 'employee') {
-      setActiveTab('portal');
-    } else if (user.role === 'cms_editor') {
-      setActiveTab('cms');
-    } else {
-      setActiveTab('dashboard');
-    }
+    setActiveTab(getDefaultAppTab(user));
 
     showToast({
       type: 'success',
@@ -634,7 +613,7 @@ export default function App() {
         name: formData.requesterName,
         email: formData.requesterEmail,
         department: formData.department,
-        avatar: currentUser?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
+        avatar: getProfileAvatar(currentUser?.avatar),
       },
       category: formData.category,
       priority: formData.priority,
@@ -644,12 +623,12 @@ export default function App() {
         ? {
           name: formData.assigneeName,
           email: matchedAssignee?.email || 'support@albazzam.com',
-          avatar: matchedAssignee?.avatar || 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces',
+          avatar: getProfileAvatar(matchedAssignee?.avatar),
         }
         : {
           name: 'IT Support Team',
           email: 'support@albazzam.com',
-          avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces',
+          avatar: getProfileAvatar(''),
         },
       createdAt: new Date().toLocaleDateString(),
       updatedAt: 'Just now',
@@ -1289,7 +1268,7 @@ export default function App() {
   // 1. Super Admin: Views all tickets across the entire organization.
   // 2. IT Role Users (Support Engineers, IT Specialists): Views only incidents specifically assigned to them (or unassigned/pool tickets waiting for triage).
   // 3. Regular Employees: Views only incidents they personally requested.
-  const isQueueStaff = currentUser?.role === 'admin' || currentUser?.role === 'it_support' || isITDept(currentUser);
+  const isQueueStaff = ['ADMIN', 'IT'].includes(appAccessRole);
 
   const isTicketAssignedToUser = (t, user) => {
     if (!t || !user) return false;
@@ -1327,6 +1306,7 @@ export default function App() {
     return false;
   };
 
+  const canSeeAssignedIncidents = ['ENGINEER', 'TECHNICIAN'].includes(appAccessRole);
   const userTickets = isITAdmin
     ? tickets
     : isQueueStaff
@@ -1357,7 +1337,7 @@ export default function App() {
         const emailMatches = Boolean(userEmail && reqEmail && userEmail === reqEmail);
         const nameMatches = Boolean(userName && reqName && userName === reqName);
 
-        return emailMatches || nameMatches;
+        return emailMatches || nameMatches || (canSeeAssignedIncidents && isTicketAssignedToUser(t, currentUser));
       });
 
   const urgentTicketCount = userTickets.filter(
@@ -1365,7 +1345,7 @@ export default function App() {
   ).length;
 
   return (
-    <div className="h-[100dvh] w-screen flex flex-row bg-slate-100 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-hidden font-sans select-none">
+    <div className="h-[100dvh] w-full min-w-0 flex flex-row bg-slate-100 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-hidden font-sans select-none">
       {/* 1. Complete Height Sidebar (Standard Professional Format) */}
       <Sidebar
         activeTab={activeTab}
@@ -1415,15 +1395,15 @@ export default function App() {
             const ev = new CustomEvent('abc_mobile_back', { cancelable: true });
             const notCancelled = window.dispatchEvent(ev);
             if (notCancelled) {
-              setActiveTab(currentUser?.role === 'employee' && !isITDept(currentUser) ? 'portal' : 'dashboard');
+              setActiveTab(getDefaultAppTab(currentUser));
             }
           }}
         />
 
         {/* View Container */}
-        <main className="flex-1 overflow-hidden relative">
+        <main className="flex-1 min-h-0 min-w-0 overflow-hidden relative">
           {/* Employee Self-Service Portal View (Accessible by non-IT Employee only) */}
-          {activeTab === 'portal' && currentUser.role === 'employee' && !isITDept(currentUser) && (
+          {activeTab === 'portal' && canAccessAppTab(currentUser, 'portal') && (
             <EmployeePortal
               currentUser={currentUser}
               myTickets={userTickets}
@@ -1439,7 +1419,7 @@ export default function App() {
           )}
 
           {/* IT Support Tickets View (Accessible by Admin, IT Support, and Employee for their tickets) */}
-          {activeTab === 'tickets' && (
+          {activeTab === 'tickets' && canAccessAppTab(currentUser, 'tickets') && (
             <TicketManagement
               tickets={userTickets}
               currentUser={currentUser}
@@ -1461,28 +1441,36 @@ export default function App() {
           )}
 
           {/* Overview Dashboard (Accessible by Admin, IT Support, CMS Editor, IT Department) */}
-          {activeTab === 'dashboard' && (currentUser.role !== 'employee' || isITDept(currentUser)) && (
-            <OverviewDashboard
-              metrics={metrics}
-              tickets={userTickets}
-              allTickets={tickets}
-              isITAdmin={isITAdmin}
-              currentUser={currentUser}
-              services={services}
-              careers={careers}
-              partners={trustedPartners}
-              teamMembers={teamMembers}
-              onSelectTicket={handleSelectTicket}
-              onOpenCreateTicket={() => setIsCreateTicketOpen(true)}
-              onNavigateToTab={(tab, subTab) => {
-                setActiveTab(tab);
-                if (subTab) setCmsSubTab(subTab);
-              }}
-            />
+          {activeTab === 'dashboard' && canAccessAppTab(currentUser, 'dashboard') && (
+            ['ADMIN', 'IT'].includes(appAccessRole) ? (
+              <OverviewDashboard
+                metrics={metrics}
+                tickets={userTickets}
+                allTickets={tickets}
+                isITAdmin={isITAdmin}
+                isITWorkspaceUser={appAccessRole === 'IT'}
+                currentUser={currentUser}
+                services={services}
+                careers={careers}
+                partners={trustedPartners}
+                teamMembers={teamMembers}
+                onSelectTicket={handleSelectTicket}
+                onOpenCreateTicket={() => setIsCreateTicketOpen(true)}
+                onNavigateToTab={(tab, subTab) => {
+                  if (canAccessAppTab(currentUser, tab)) setActiveTab(tab);
+                  if (subTab) setCmsSubTab(subTab);
+                }}
+              />
+            ) : (
+              <FacilitiesRoleDashboard
+                currentUser={currentUser}
+                onOpenFacilities={() => setActiveTab('facilities')}
+              />
+            )
           )}
 
           {/* Facilities & Work Orders Operations Console (Enterprise Console for Field Ops, Dispatch & Approvals) */}
-          {activeTab === 'facilities' && (
+          {activeTab === 'facilities' && canAccessAppTab(currentUser, 'facilities') && (
             <FacilitiesConsole
               currentUser={currentUser}
               isAdmin={isITAdmin}
@@ -1491,7 +1479,7 @@ export default function App() {
           )}
 
           {/* CMS Management (Accessible by Admin, IT Support, CMS Editor, and IT Department) */}
-          {activeTab === 'cms' && (currentUser.role === 'admin' || currentUser.role === 'it_support' || currentUser.role === 'cms_editor' || isITDept(currentUser)) && (
+          {activeTab === 'cms' && canAccessAppTab(currentUser, 'cms') && (
             <CmsManagement
               activeSubTab={cmsSubTab}
               setActiveSubTab={setCmsSubTab}
@@ -1511,7 +1499,7 @@ export default function App() {
           )}
 
           {/* Team Management (Accessible only by Admin role) */}
-          {activeTab === 'team' && isITAdmin && (
+          {activeTab === 'team' && canAccessAppTab(currentUser, 'team') && (
             <TeamManagement
               teamMembers={teamMembers}
               currentUser={currentUser}
@@ -1523,7 +1511,7 @@ export default function App() {
           )}
 
           {/* Settings View (Accessible exclusively by Admin role) */}
-          {activeTab === 'settings' && isITAdmin && (
+          {activeTab === 'settings' && canAccessAppTab(currentUser, 'settings') && (
             <SettingsView
               theme={theme}
               setTheme={setTheme}
@@ -1622,6 +1610,48 @@ export default function App() {
       />
 
       <WellnessBreakReminder />
+      <GlobalVoiceAssistant
+        onExecuteCommand={(intent) => {
+          if (!intent) return;
+          if (intent.action === 'set_theme' && intent.theme) {
+            setTheme(intent.theme);
+            showToast({ type: 'info', message: intent.reply || `Switched to ${intent.theme} mode` });
+            return;
+          }
+          if (intent.action === 'open_create_ticket') {
+            setIsCreateTicketOpen(true);
+            return;
+          }
+          if (['open_create_job', 'create_work_order', 'facilities_export_snag', 'open_job', 'edit_job', 'delete_job', 'open_create_client', 'open_create_cluster', 'open_create_building', 'open_create_unit', 'open_create_category'].includes(intent.action)) {
+            setActiveTab('facilities');
+            setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('abc_voice_command', { detail: intent }));
+            }, 80);
+            return;
+          }
+          if (intent.action === 'open_create_staff') {
+            setActiveTab('team');
+            setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('abc_voice_command', { detail: intent }));
+            }, 80);
+            return;
+          }
+          if (intent.action === 'navigate' && intent.tab) {
+            setActiveTab(intent.tab);
+            if (intent.subTab) {
+              setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('abc_voice_command', { detail: intent }));
+              }, 80);
+            }
+            return;
+          }
+          if (intent.action === 'close') {
+            setSelectedTicket(null);
+            setIsCreateTicketOpen(false);
+            setIsQuickSearchOpen(false);
+          }
+        }}
+      />
       <NotificationToast toast={toast} onClose={() => setToast(null)} />
     </div>
   );

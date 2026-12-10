@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, UnauthorizedException, Optional, OnModuleInit } from '@nestjs/common';
+import { Injectable, BadRequestException, UnauthorizedException, Optional, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -17,9 +17,11 @@ import { Permission, UserRole } from '../roles/roles.types';
 import { SupabaseService } from '../supabase/supabase.service';
 
 @Injectable()
-export class JobsService implements OnModuleInit {
+export class JobsService implements OnModuleInit, OnModuleDestroy {
   private jobs: Map<string, Job> = new Map();
   private jobCounter = 1;
+  private readonly pendingLocalJobUpdates = new Map<string, number>();
+  private supabaseSyncTimer?: ReturnType<typeof setInterval>;
   private readonly storageDir = path.join(process.cwd(), 'data');
   private readonly storageFile = path.join(this.storageDir, 'jobs.json');
 
@@ -35,9 +37,16 @@ export class JobsService implements OnModuleInit {
   }
 
   async onModuleInit() {
-    if (this.supabaseService?.hasConnection) {
-      await this.syncFromSupabase();
-    }
+    if (!this.supabaseService?.hasConnection) return;
+    await this.syncFromSupabase();
+    // The console publishes Supabase Realtime updates. Poll the same shared table
+    // so an already-running Telegram process also sees console edits promptly.
+    this.supabaseSyncTimer = setInterval(() => { void this.syncFromSupabase(); }, 5000);
+    (this.supabaseSyncTimer as any).unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.supabaseSyncTimer) clearInterval(this.supabaseSyncTimer);
   }
 
   async syncFromSupabase(): Promise<void> {
@@ -45,13 +54,44 @@ export class JobsService implements OnModuleInit {
     try {
       const supaJobs = await this.supabaseService.getJobs();
       if (supaJobs !== null) {
-        this.jobs.clear();
+        const nextJobs = new Map<string, Job>();
+        const remoteIds = new Set<string>();
+        const addJob = (job: Job) => {
+          nextJobs.set(job.id, job);
+          if (job.jobNo) nextJobs.set(job.jobNo, job);
+          if (job.csrComplaintNo) nextJobs.set(job.csrComplaintNo, job);
+        };
         for (const row of supaJobs) {
-          const job = this.mapFromSupabase(row);
-          this.jobs.set(job.id, job);
-          if (job.jobNo) this.jobs.set(job.jobNo, job);
-          if (job.csrComplaintNo) this.jobs.set(job.csrComplaintNo, job);
+          const remoteJob = this.mapFromSupabase(row);
+          const id = String(remoteJob.id);
+          remoteIds.add(id);
+          const localJob = this.getJob(id);
+          const pendingAt = this.pendingLocalJobUpdates.get(id);
+          const localUpdatedAt = localJob?.updatedAt instanceof Date
+            ? localJob.updatedAt.getTime()
+            : localJob ? new Date(localJob.updatedAt as any).getTime() : 0;
+          const remoteUpdatedAt = remoteJob.updatedAt instanceof Date
+            ? remoteJob.updatedAt.getTime()
+            : new Date(remoteJob.updatedAt as any).getTime();
+          if (localJob && pendingAt && localUpdatedAt > remoteUpdatedAt) {
+            addJob(localJob);
+            this.pushJobToSupabase(localJob);
+          } else {
+            addJob(remoteJob);
+            if (pendingAt && remoteUpdatedAt >= pendingAt) this.pendingLocalJobUpdates.delete(id);
+          }
         }
+        // A local create may not have reached Supabase yet. Keep and retry it;
+        // remote deletions are otherwise reflected in the next map.
+        for (const localJob of new Set(this.jobs.values())) {
+          const id = String(localJob.id);
+          if (remoteIds.has(id)) continue;
+          if (this.pendingLocalJobUpdates.has(id)) {
+            addJob(localJob);
+            this.pushJobToSupabase(localJob);
+          }
+        }
+        this.jobs = nextJobs;
         this.jobCounter = Math.max(1, this.jobs.size + 1);
 
         if (process.env.NODE_ENV !== 'test') {
@@ -68,58 +108,63 @@ export class JobsService implements OnModuleInit {
   }
 
   private mapFromSupabase(row: any): Job {
+    const coworkers = Array.isArray(row.assigned_coworkers) ? row.assigned_coworkers : [];
+    const status = (row.status as JobStatus) || 'NEW';
     return {
       id: row.id,
       jobNo: row.job_no || row.id,
       csrComplaintNo: row.csr_complaint_no || row.job_no || row.id,
-      dear: (Array.isArray(row.assigned_coworkers) && row.assigned_coworkers.length > 0)
-        ? row.assigned_coworkers.map((c: any) => c.name || c).join('  ')
+      dear: coworkers.length > 0
+        ? coworkers.map((c: any) => c.name || c).join('  ')
         : (row.supervisor_name || 'Pending Assignment'),
       loggedDate: row.created_at ? new Date(row.created_at).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
       priority: row.priority || 'Normal',
-      priorityDays: row.priority === 'High' ? 5 : 11,
-      clusterId: row.cluster_id || 'cluster_a',
-      clusterName: row.cluster_id || 'Cluster A',
-      buildingId: row.building_id || 'b_p528',
-      buildingNumber: row.building || '',
-      building: row.building || 'Building',
-      locationType: (row.flat_number && row.flat_number.toLowerCase().includes('common')) ? 'Common Area' : 'Flat',
-      flatNumber: row.flat_number || 'Flat-101',
-      commonAreaSection: (row.flat_number && row.flat_number.toLowerCase().includes('common')) ? row.flat_number : undefined,
-      complaintType: 'Contractual',
-      complaintSource: 'Client Portal',
-      categoryId: 'general',
-      categoryName: 'General Maintenance',
-      problemId: 'maintenance',
-      problemName: row.services_detail || 'Maintenance Issue',
-      servicesDetail: row.services_detail || 'General Maintenance',
+      priorityDays: row.priority_days || 11,
+      clusterId: row.cluster_id || undefined,
+      clusterName: row.cluster_name || '',
+      buildingId: row.building_id || undefined,
+      buildingNumber: row.building_number || row.building || '',
+      building: row.building || '',
+      locationType: row.location_type || (row.flat_number?.toLowerCase().includes('common') ? 'Common Area' : 'Flat'),
+      flatNumber: row.flat_number || '',
+      floor: row.floor || '',
+      flatId: row.flat_id || undefined,
+      commonAreaSection: row.location_type === 'Common Area' ? row.flat_number : undefined,
+      complaintType: row.complaint_type || 'Contractual',
+      complaintSource: row.complaint_source || 'Client Portal',
+      categoryId: row.category_id || undefined,
+      categoryName: row.category_name || '',
+      problemId: row.problem_id || undefined,
+      problemName: row.problem_name || row.services_detail || '',
+      servicesDetail: row.services_detail || '',
       contractorNotes: row.contractor_notes || '',
-      clientName: row.client_name || 'Valued Client',
-      clientPhone: row.client_phone || '+971 50 000 0000',
+      clientName: row.client_name || '',
+      clientPhone: row.client_phone || '',
       clientEmail: row.client_email || '',
+      coordinatorId: row.coordinator_id || undefined,
+      coordinatorName: row.coordinator_name || '',
       engineerId: row.supervisor_id,
       engineerName: row.supervisor_name,
-      engineerPhone: '',
+      engineerPhone: row.supervisor_phone || '',
       supervisorId: row.supervisor_id,
       supervisorName: row.supervisor_name,
-      supervisorPhone: '',
+      supervisorPhone: row.supervisor_phone || '',
       scheduledVisitDate: row.scheduled_visit_date,
       scheduledVisitTime: row.scheduled_visit_time,
-      assignedCoworkers: Array.isArray(row.assigned_coworkers) ? row.assigned_coworkers : [],
-      status: (row.status as JobStatus) || 'NEW',
+      specialInstructions: row.special_instructions || '',
+      assignedCoworkers: coworkers,
+      status,
       beforePhotos: Array.isArray(row.before_photos) ? row.before_photos : [],
       afterPhotos: Array.isArray(row.after_photos) ? row.after_photos : [],
       notes: Array.isArray(row.notes) ? row.notes : (row.notes ? [row.notes] : []),
-      materials: [],
-      statusHistory: [
-        {
-          status: (row.status as JobStatus) || 'NEW',
-          userId: 0,
-          userName: 'Supabase',
-          timestamp: row.updated_at || row.created_at || new Date().toISOString(),
-        },
-      ],
-      approvalHistory: [],
+      materials: Array.isArray(row.materials) ? row.materials : [],
+      cancellationReport: row.cancellation_report || undefined,
+      signature: row.signature || undefined,
+      quotation: row.quotation || undefined,
+      statusHistory: Array.isArray(row.status_history) && row.status_history.length
+        ? row.status_history
+        : [{ status, userId: 0, userName: 'Supabase', timestamp: row.updated_at || row.created_at || new Date().toISOString() }],
+      approvalHistory: Array.isArray(row.approval_history) ? row.approval_history : [],
       createdAt: row.created_at ? new Date(row.created_at) : new Date(),
       updatedAt: row.updated_at ? new Date(row.updated_at) : new Date(),
     };
@@ -131,6 +176,7 @@ export class JobsService implements OnModuleInit {
     this.jobs.delete(job.id);
     this.jobs.delete(job.jobNo);
     if (job.csrComplaintNo) this.jobs.delete(job.csrComplaintNo);
+    this.pendingLocalJobUpdates.delete(String(job.id));
     if (this.supabaseService?.hasConnection) {
       await this.supabaseService.deleteJob(job.id);
     }
@@ -147,6 +193,7 @@ export class JobsService implements OnModuleInit {
           for (const j of parsed) {
             j.createdAt = new Date(j.createdAt || Date.now());
             j.updatedAt = new Date(j.updatedAt || Date.now());
+            this.ensureJobCollections(j);
             this.jobs.set(j.id, j);
             if (j.jobNo) this.jobs.set(j.jobNo, j);
             if (j.csrComplaintNo) this.jobs.set(j.csrComplaintNo, j);
@@ -162,7 +209,7 @@ export class JobsService implements OnModuleInit {
     }
   }
 
-  public saveToFile() {
+  public saveToFile(changedJob?: Job) {
     if (process.env.NODE_ENV === 'test') return;
     try {
       if (!fs.existsSync(this.storageDir)) {
@@ -171,34 +218,68 @@ export class JobsService implements OnModuleInit {
       const uniqueJobs = Array.from(new Set(this.jobs.values()));
       fs.writeFileSync(this.storageFile, JSON.stringify(uniqueJobs, null, 2), 'utf8');
 
-      if (this.supabaseService?.hasConnection) {
-        for (const j of uniqueJobs) {
-          this.supabaseService.upsertJob({
-            id: j.id,
-            job_no: j.jobNo,
-            cluster_id: j.clusterId,
-            building_id: j.buildingId,
-            flat_id: j.flatId,
-            building: j.building,
-            flat_number: j.flatNumber,
-            client_name: j.clientName,
-            client_phone: j.clientPhone,
-            client_email: j.clientEmail,
-            services_detail: j.servicesDetail,
-            priority: j.priority,
-            status: j.status,
-            supervisor_id: j.supervisorId,
-            supervisor_name: j.supervisorName,
-            scheduled_visit_date: j.scheduledVisitDate,
-            scheduled_visit_time: j.scheduledVisitTime,
-            assigned_coworkers: j.assignedCoworkers || [],
-            before_photos: j.beforePhotos || [],
-            after_photos: j.afterPhotos || [],
-            notes: j.notes || [],
-            contractor_notes: j.contractorNotes,
-          });
-        }
+      if (changedJob && this.supabaseService?.hasConnection) {
+        this.pushJobToSupabase(changedJob);
       }
+    } catch (e) { }
+  }
+
+  private pushJobToSupabase(job: Job) {
+    if (!this.supabaseService?.hasConnection) return;
+    const jobUpdatedAt = job.updatedAt instanceof Date
+      ? job.updatedAt.getTime()
+      : new Date(job.updatedAt as any || Date.now()).getTime();
+    this.pendingLocalJobUpdates.set(String(job.id), jobUpdatedAt);
+    try {
+      const upsert = this.supabaseService.upsertJob({
+        id: job.id,
+        job_no: job.jobNo,
+        csr_complaint_no: job.csrComplaintNo,
+        cluster_id: job.clusterId || null,
+        cluster_name: job.clusterName || null,
+        building_id: job.buildingId || null,
+        building_number: job.buildingNumber || '',
+        flat_id: job.flatId || null,
+        building: job.building || '',
+        flat_number: job.flatNumber || '',
+        location_type: job.locationType || 'Flat',
+        floor: job.floor || null,
+        client_name: job.clientName || '',
+        client_phone: job.clientPhone || '',
+        client_email: job.clientEmail || '',
+        complaint_type: job.complaintType || 'Contractual',
+        complaint_source: job.complaintSource || 'Client Portal',
+        category_id: job.categoryId || null,
+        category_name: job.categoryName || '',
+        problem_id: job.problemId || null,
+        problem_name: job.problemName || '',
+        services_detail: job.servicesDetail || '',
+        contractor_notes: job.contractorNotes || '',
+        priority: job.priority || 'Normal',
+        priority_days: job.priorityDays || 11,
+        status: job.status || 'NEW',
+        cancellation_report: job.cancellationReport || null,
+        supervisor_id: job.engineerId || job.supervisorId || null,
+        supervisor_name: job.engineerName || job.supervisorName || '',
+        supervisor_phone: job.engineerPhone || job.supervisorPhone || '',
+        coordinator_id: job.coordinatorId || null,
+        coordinator_name: job.coordinatorName || '',
+        scheduled_visit_date: job.scheduledVisitDate || null,
+        scheduled_visit_time: job.scheduledVisitTime || null,
+        special_instructions: job.specialInstructions || '',
+        assigned_coworkers: job.assignedCoworkers || [],
+        before_photos: job.beforePhotos || [],
+        after_photos: job.afterPhotos || [],
+        notes: job.notes || [],
+        materials: job.materials || [],
+        signature: job.signature || null,
+        quotation: job.quotation || null,
+        approval_history: job.approvalHistory || [],
+        status_history: job.statusHistory || [],
+        created_at: job.createdAt,
+        updated_at: job.updatedAt,
+      });
+      Promise.resolve(upsert).catch(() => { /* The next shared-state poll retries newer local rows. */ });
     } catch (e) { }
   }
 
@@ -412,7 +493,7 @@ export class JobsService implements OnModuleInit {
     };
 
     this.jobs.set(newJob.id, newJob);
-    this.saveToFile();
+    this.saveToFile(newJob);
     return newJob;
   }
 
@@ -424,10 +505,21 @@ export class JobsService implements OnModuleInit {
         job.jobNo.toUpperCase() === clean ||
         job.csrComplaintNo === clean
       ) {
+        this.ensureJobCollections(job);
         return job;
       }
     }
     return undefined;
+  }
+
+  private ensureJobCollections(job: Job) {
+    if (!Array.isArray(job.assignedCoworkers)) job.assignedCoworkers = [];
+    if (!Array.isArray(job.beforePhotos)) job.beforePhotos = [];
+    if (!Array.isArray(job.afterPhotos)) job.afterPhotos = [];
+    if (!Array.isArray(job.notes)) job.notes = [];
+    if (!Array.isArray(job.materials)) job.materials = [];
+    if (!Array.isArray(job.statusHistory)) job.statusHistory = [];
+    if (!Array.isArray(job.approvalHistory)) job.approvalHistory = [];
   }
 
   getAllJobs(): Job[] {
@@ -504,7 +596,7 @@ export class JobsService implements OnModuleInit {
       timestamp: new Date().toISOString(),
       notes: `Assigned Engineer: ${engineer.name} (${engineer.phone})`,
     });
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -539,7 +631,7 @@ export class JobsService implements OnModuleInit {
       timestamp: new Date().toISOString(),
       notes: `Assigned Coworker: ${coworker.name} (${coworker.trade})`,
     });
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -549,7 +641,7 @@ export class JobsService implements OnModuleInit {
     job.scheduledVisitDate = date;
     if (time) job.scheduledVisitTime = time;
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -560,7 +652,7 @@ export class JobsService implements OnModuleInit {
     job.assignedCoworkers = job.assignedCoworkers.filter((c) => c.id !== coworkerId);
     job.dear = job.assignedCoworkers.map((c) => c.name).join('  ') || 'Pending Technician Assignment';
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -590,7 +682,7 @@ export class JobsService implements OnModuleInit {
       notes,
       attachments,
     });
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -620,7 +712,7 @@ export class JobsService implements OnModuleInit {
       uploadedBy,
     });
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -642,7 +734,7 @@ export class JobsService implements OnModuleInit {
       uploadedBy,
     });
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -657,7 +749,7 @@ export class JobsService implements OnModuleInit {
     };
     job.signature = fullSig;
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -666,7 +758,7 @@ export class JobsService implements OnModuleInit {
     if (!job) return undefined;
     job.notes.push(note);
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -680,7 +772,7 @@ export class JobsService implements OnModuleInit {
     if (details.clientPhone) job.clientPhone = details.clientPhone;
     if (details.clientEmail) job.clientEmail = details.clientEmail;
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 
@@ -705,18 +797,23 @@ export class JobsService implements OnModuleInit {
       job.signature = signature;
     }
 
-    job.status = 'WORK_COMPLETED';
+    if (!(job.beforePhotos || []).length || !(job.afterPhotos || []).length) {
+      throw new BadRequestException('Add at least one before photo and one after photo before submitting this job for supervisor verification.');
+    }
+
+    job.status = 'UNDER_REVIEW';
     if (notes) job.notes.push(`[Completion Note]: ${notes}`);
     job.updatedAt = new Date();
 
     job.statusHistory.push({
-      status: 'WORK_COMPLETED',
+      status: 'UNDER_REVIEW',
       userId: coworkerId,
       userName: coworkerName,
       timestamp: new Date().toISOString(),
-      notes: notes || 'Technician submitted work completion',
+      notes: notes || 'Technician submitted before and after photos for site engineer verification',
     });
 
+    this.saveToFile(job);
     return job;
   }
 
@@ -733,8 +830,13 @@ export class JobsService implements OnModuleInit {
     const job = this.getJob(jobId);
     if (!job) throw new BadRequestException(`Job [${jobId}] not found.`);
 
+    if (job.status !== 'UNDER_REVIEW' && job.status !== 'ENGINEER_VERIFICATION') {
+      throw new BadRequestException('Only jobs awaiting site engineer verification can be verified.');
+    }
+
+    const nextStatus: JobStatus = verified ? 'COORDINATOR_REVIEW' : 'WORK_IN_PROGRESS';
     if (verified) {
-      job.status = 'COORDINATOR_REVIEW';
+      job.status = nextStatus;
       job.approvalHistory.push({
         stage: 'ENGINEER_VERIFICATION',
         status: 'APPROVED',
@@ -744,7 +846,7 @@ export class JobsService implements OnModuleInit {
         timestamp: new Date().toISOString(),
       });
     } else {
-      job.status = 'WORK_IN_PROGRESS'; // Reopened
+      job.status = nextStatus; // Reopened for technician rework
       job.approvalHistory.push({
         stage: 'ENGINEER_VERIFICATION',
         status: 'REJECTED',
@@ -756,6 +858,14 @@ export class JobsService implements OnModuleInit {
     }
 
     job.updatedAt = new Date();
+    job.statusHistory.push({
+      status: nextStatus,
+      userId: engineerId,
+      userName: engineerName,
+      timestamp: job.updatedAt.toISOString(),
+      notes: remarks || (verified ? 'Engineer verified the work and forwarded it for coordinator review.' : 'Engineer returned the work for technician rework.'),
+    });
+    this.saveToFile(job);
     return job;
   }
 
@@ -772,18 +882,23 @@ export class JobsService implements OnModuleInit {
     const job = this.getJob(jobId);
     if (!job) throw new BadRequestException(`Job [${jobId}] not found.`);
 
+    if (!['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'].includes(job.status)) {
+      throw new BadRequestException('Only jobs awaiting manager or job coordinator review can be closed.');
+    }
+
+    const nextStatus: JobStatus = approved ? 'CLOSED' : 'WORK_IN_PROGRESS';
     if (approved) {
-      job.status = 'MANAGER_APPROVAL';
+      job.status = nextStatus;
       job.approvalHistory.push({
         stage: 'COORDINATOR_REVIEW',
-        status: 'FORWARDED',
+        status: 'APPROVED',
         actionBy: coordinatorName,
         actionByRole: 'Coordinator',
-        remarks: remarks || 'Coordinator verified evidence and forwarded for manager approval.',
+        remarks: remarks || 'Coordinator verified evidence and completed the job.',
         timestamp: new Date().toISOString(),
       });
     } else {
-      job.status = 'WORK_IN_PROGRESS';
+      job.status = nextStatus;
       job.approvalHistory.push({
         stage: 'COORDINATOR_REVIEW',
         status: 'REJECTED',
@@ -795,6 +910,14 @@ export class JobsService implements OnModuleInit {
     }
 
     job.updatedAt = new Date();
+    job.statusHistory.push({
+      status: nextStatus,
+      userId: coordinatorId,
+      userName: coordinatorName,
+      timestamp: job.updatedAt.toISOString(),
+      notes: remarks || (approved ? 'Coordinator completed the verified job.' : 'Coordinator returned the job for technician rework.'),
+    });
+    this.saveToFile(job);
     return job;
   }
 
@@ -811,10 +934,15 @@ export class JobsService implements OnModuleInit {
     const job = this.getJob(jobId);
     if (!job) throw new BadRequestException(`Job [${jobId}] not found.`);
 
+    if (!['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'].includes(job.status)) {
+      throw new BadRequestException('Only jobs awaiting manager or job coordinator review can be approved.');
+    }
+
+    const nextStatus: JobStatus = approved ? 'CLOSED' : 'WORK_IN_PROGRESS';
     if (approved) {
-      job.status = 'FINAL_CROSS_CHECK';
+      job.status = nextStatus;
       job.approvalHistory.push({
-        stage: 'MANAGER_APPROVAL',
+        stage: 'COORDINATOR_REVIEW',
         status: 'APPROVED',
         actionBy: managerName,
         actionByRole: 'Manager',
@@ -822,9 +950,9 @@ export class JobsService implements OnModuleInit {
         timestamp: new Date().toISOString(),
       });
     } else {
-      job.status = 'WORK_IN_PROGRESS';
+      job.status = nextStatus;
       job.approvalHistory.push({
-        stage: 'MANAGER_APPROVAL',
+        stage: 'COORDINATOR_REVIEW',
         status: 'REJECTED',
         actionBy: managerName,
         actionByRole: 'Manager',
@@ -834,6 +962,14 @@ export class JobsService implements OnModuleInit {
     }
 
     job.updatedAt = new Date();
+    job.statusHistory.push({
+      status: nextStatus,
+      userId: managerId,
+      userName: managerName,
+      timestamp: job.updatedAt.toISOString(),
+      notes: remarks || (approved ? 'Manager approved the verified work.' : 'Manager returned the job for technician rework.'),
+    });
+    this.saveToFile(job);
     return job;
   }
 
@@ -849,17 +985,29 @@ export class JobsService implements OnModuleInit {
     const job = this.getJob(jobId);
     if (!job) throw new BadRequestException(`Job [${jobId}] not found.`);
 
+    if (!['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'].includes(job.status)) {
+      throw new BadRequestException('Only jobs awaiting manager or job coordinator review can be closed.');
+    }
+
     job.status = 'CLOSED';
     job.approvalHistory.push({
-      stage: 'FINAL_CROSS_CHECK',
+      stage: 'COORDINATOR_REVIEW',
       status: 'APPROVED',
       actionBy: actorName,
       actionByRole: actorRole,
-      remarks: remarks || 'Job officially cross-checked, verified, and closed.',
+      remarks: remarks || 'Manager / Job Coordinator completed the final review and closed the job.',
       timestamp: new Date().toISOString(),
     });
 
     job.updatedAt = new Date();
+    job.statusHistory.push({
+      status: 'CLOSED',
+      userId: actorId,
+      userName: actorName,
+      timestamp: job.updatedAt.toISOString(),
+      notes: remarks || 'Manager / Job Coordinator completed the final review and closed the job.',
+    });
+    this.saveToFile(job);
     return job;
   }
 
@@ -907,6 +1055,14 @@ export class JobsService implements OnModuleInit {
     job.quotation = quotation;
     job.status = 'NEED_QUOTATION';
     job.updatedAt = new Date();
+    job.statusHistory.push({
+      status: 'NEED_QUOTATION',
+      userId: 0,
+      userName: requestedBy,
+      timestamp: job.updatedAt.toISOString(),
+      notes: description,
+    });
+    this.saveToFile(job);
     return quotation;
   }
 
@@ -935,6 +1091,14 @@ export class JobsService implements OnModuleInit {
     }
 
     job.updatedAt = new Date();
+    job.statusHistory.push({
+      status: job.status,
+      userId: managerId,
+      userName: managerName,
+      timestamp: job.updatedAt.toISOString(),
+      notes: remarks || (approved ? 'Quotation approved; work resumed.' : 'Quotation rejected; job placed on hold.'),
+    });
+    this.saveToFile(job);
     return job.quotation;
   }
 
@@ -943,7 +1107,7 @@ export class JobsService implements OnModuleInit {
     if (!job) return undefined;
     job.status = newStatus;
     job.updatedAt = new Date();
-    this.saveToFile();
+    this.saveToFile(job);
     return job;
   }
 }

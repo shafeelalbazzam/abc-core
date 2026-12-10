@@ -20,6 +20,7 @@ import {
   syncUserRoleToSupabase,
   deleteUserRoleFromSupabase,
 } from '../../services/facilitiesService';
+import { useConfirmDialog } from '../../utils/useConfirmDialog';
 
 export default function TeamRosterManager({
   supervisors = [],
@@ -29,6 +30,7 @@ export default function TeamRosterManager({
   onRefreshFromSupabase,
   onShowToast,
 }) {
+  const { confirm, dialog } = useConfirmDialog();
   const [activeTab, setActiveTab] = useState('supervisors'); // 'supervisors' | 'coworkers'
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -162,7 +164,14 @@ export default function TeamRosterManager({
 
   const handleDeleteSupervisor = async (supId) => {
     const target = supervisors.find((s) => s.id === supId);
-    if (!window.confirm(`Delete supervisor "${target?.name}" from Supabase database?`)) return;
+    const confirmed = await confirm({
+      title: 'Delete supervisor?',
+      message: `Delete supervisor "${target?.name}" from the Supabase database?`,
+      confirmText: 'Delete supervisor',
+      variant: 'danger',
+      icon: 'trash',
+    });
+    if (!confirmed) return;
 
     setIsSyncing(true);
     const res = await deleteUserRoleFromSupabase(target || supId);
@@ -273,7 +282,14 @@ export default function TeamRosterManager({
 
   const handleDeleteCoworker = async (cwId) => {
     const target = coworkers.find((c) => c.id === cwId);
-    if (!window.confirm(`Delete technician "${target?.name}" from Supabase database?`)) return;
+    const confirmed = await confirm({
+      title: 'Delete technician?',
+      message: `Delete technician "${target?.name}" from the Supabase database?`,
+      confirmText: 'Delete technician',
+      variant: 'danger',
+      icon: 'trash',
+    });
+    if (!confirmed) return;
 
     setIsSyncing(true);
     const res = await deleteUserRoleFromSupabase(target || cwId);
@@ -821,6 +837,7 @@ export default function TeamRosterManager({
           </form>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

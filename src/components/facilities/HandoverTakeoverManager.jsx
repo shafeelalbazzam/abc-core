@@ -8,7 +8,6 @@ import {
   Camera,
   Plus,
   Trash2,
-  CheckCircle2,
   Lock,
   Unlock,
   Download,
@@ -25,20 +24,20 @@ import {
 import {
   analyzeSnagPhotoWithAI,
   parseVoiceSnagWithAI,
+  detectCategoryRule,
+  getOpenAIConfig,
+  DEFAULT_GEMINI_MODEL,
 } from '../../services/aiService';
+import {
+  SearchableCombobox,
+} from './CreateJobModal';
+import {
+  saveComplaintCategoriesToStorage,
+  syncComplaintCategoryToSupabase,
+  syncComplaintProblemToSupabase,
+} from '../../services/facilitiesService';
 
 const STORAGE_KEY = 'abc_handover_takeover_v1';
-
-const CATEGORIES = [
-  'HVAC & Cooling',
-  'Plumbing & Water',
-  'Electrical & Lighting',
-  'Civil & Painting',
-  'Carpentry & Doors',
-  'Lift & Elevator',
-  'Fire & Safety',
-  'General Maintenance',
-];
 
 const PRIORITIES = ['Normal', 'Urgent', 'Emergency'];
 const STATUSES = ['Open', 'In Progress', 'Closed'];
@@ -68,6 +67,111 @@ const createEmptyRow = (sn = 1) => ({
   remarks: '',
 });
 
+function CatalogAutocomplete({
+  label,
+  value = '',
+  options = [],
+  placeholder = 'Type to search...',
+  disabled = false,
+  canCreate = false,
+  createLabel = 'Add',
+  compact = false,
+  onSelect,
+  onCreate,
+}) {
+  const [query, setQuery] = useState(value || '');
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  useEffect(() => setQuery(value || ''), [value]);
+
+  useEffect(() => {
+    const onPointerDown = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) setIsOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+    };
+  }, []);
+
+  const normalizedQuery = String(query || '').trim().toLowerCase();
+  const matchingOptions = options.filter((option) =>
+    `${option.label || ''} ${option.sublabel || ''}`.toLowerCase().includes(normalizedQuery)
+  );
+  const hasExactMatch = options.some((option) =>
+    option.isCatalog !== false && String(option.label || '').trim().toLowerCase() === normalizedQuery
+  );
+
+  const selectOption = (option) => {
+    onSelect?.(option.value);
+    setQuery(option.label || String(option.value));
+    setIsOpen(false);
+  };
+
+  const createOption = async () => {
+    const name = String(query || '').trim();
+    if (!name || !canCreate || hasExactMatch) return;
+    await onCreate?.(name);
+    setIsOpen(false);
+  };
+
+  return (
+    <div className="relative min-w-0" ref={containerRef}>
+      {label && <label className={`mb-1 block font-semibold text-neutral-500 ${compact ? 'text-[10px]' : 'text-[10px]'}`}>{label}</label>}
+      <input
+        type="text"
+        value={query}
+        disabled={disabled}
+        onFocus={() => setIsOpen(true)}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setIsOpen(true);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || !isOpen) return;
+          event.preventDefault();
+          if (matchingOptions.length) selectOption(matchingOptions[0]);
+          else createOption();
+        }}
+        placeholder={placeholder}
+        className={`w-full rounded-lg border border-neutral-200 bg-white text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-white disabled:opacity-60 ${compact ? 'px-1.5 py-1 text-[11px]' : 'px-2 py-1.5 text-xs'}`}
+      />
+      {isOpen && !disabled && (
+        <div className="absolute left-0 right-0 top-full z-[70] mt-1 max-h-56 overflow-y-auto rounded-lg border border-neutral-200 bg-white py-1 shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
+          {matchingOptions.map((option) => (
+            <button
+              key={`${option.value}-${option.sublabel || ''}`}
+              type="button"
+              role="option"
+              onClick={() => selectOption(option)}
+              className="block w-full px-2.5 py-2 text-left text-xs text-neutral-800 hover:bg-blue-50 dark:text-neutral-100 dark:hover:bg-blue-950/50"
+            >
+              <span className="block truncate font-medium">{option.label}</span>
+              {option.sublabel && <span className="block truncate text-[10px] text-neutral-500">{option.sublabel}</span>}
+            </button>
+          ))}
+          {canCreate && normalizedQuery && !hasExactMatch && (
+            <button
+              type="button"
+              onClick={createOption}
+              className="flex w-full items-center gap-1.5 border-t border-neutral-100 px-2.5 py-2 text-left text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-neutral-800 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{createLabel} “{query.trim()}”</span>
+            </button>
+          )}
+          {!matchingOptions.length && !(canCreate && normalizedQuery && !hasExactMatch) && (
+            <p className="px-2.5 py-2 text-xs text-neutral-500">No matching catalog item.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const compressImageFile = (file, maxWidth = 700, quality = 0.72) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -92,11 +196,18 @@ const compressImageFile = (file, maxWidth = 700, quality = 0.72) =>
 export default function HandoverTakeoverManager({
   clients = [],
   supervisors = [],
+  clusters = [],
   buildings = [],
+  complaintCategories = [],
+  activeRole = 'ADMIN',
+  onUpdateComplaintCategories,
+  isLoading = false,
   onShowToast,
 }) {
   const [mode, setMode] = useState('handover'); // 'handover' | 'takeover'
   const [meta, setMeta] = useState({
+    clusterId: '',
+    buildingId: '',
     buildingName: '',
     locationName: '',
     managedBy: 'Al Bazzam Facilities',
@@ -104,29 +215,50 @@ export default function HandoverTakeoverManager({
     inspectionDate: new Date().toLocaleDateString('en-GB'),
   });
   const [rows, setRows] = useState([createEmptyRow(1)]);
+  const [complaintCatalog, setComplaintCatalog] = useState(complaintCategories);
+  const canAddComplaintCatalog = ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER']
+    .includes(String(activeRole || '').toUpperCase());
   const [lockSnagCols, setLockSnagCols] = useState(true);
-  const [autoAiOnPhoto, setAutoAiOnPhoto] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const [aiBusyRowId, setAiBusyRowId] = useState(null);
+  const [photoAiRowId, setPhotoAiRowId] = useState(null);
 
   // Voice Input state
   const [hasUploadedExcel, setHasUploadedExcel] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isProcessingVoice, setIsProcessingVoice] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [voiceLang, setVoiceLang] = useState('en-US');
   const [voiceTargetRowId, setVoiceTargetRowId] = useState(null);
-  const [pendingVoiceDraft, setPendingVoiceDraft] = useState(null); // { parsed, targetId }
+
+  const aiConfig = getOpenAIConfig();
+  const useGeminiAi = Boolean(
+    (aiConfig.provider === 'gemini' && aiConfig.geminiApiKey?.trim()) ||
+    (!aiConfig.apiKey?.trim() && aiConfig.geminiApiKey?.trim())
+  );
+  const isAiConnected = useGeminiAi || Boolean(aiConfig.apiKey?.trim());
+  const aiStatusLabel = useGeminiAi
+    ? `AI Connected: Gemini (${aiConfig.geminiModel || DEFAULT_GEMINI_MODEL})`
+    : aiConfig.apiKey?.trim()
+      ? `AI Connected: OpenAI (${aiConfig.model || 'gpt-4o-mini'})`
+      : 'AI Not Connected — Local Smart Mode (Configure API key in Settings)';
   const recognitionRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const voiceBufferRef = useRef('');
+  const latestTranscriptRef = useRef('');
   const manualStopRef = useRef(false);
   const skipNextOnEndRef = useRef(false);
+  const voiceDraftEpochRef = useRef(0);
+  const activeVoiceRowIdRef = useRef(null);
 
   // Bulk fill helpers for Coordinator/Manager in Handover mode
   const [bulkStatus, setBulkStatus] = useState('Closed');
   const [bulkParty, setBulkParty] = useState('Al Bazzam Team');
+
+  useEffect(() => {
+    setComplaintCatalog(Array.isArray(complaintCategories) ? complaintCategories : []);
+  }, [complaintCategories]);
 
   useEffect(() => {
     try {
@@ -146,6 +278,39 @@ export default function HandoverTakeoverManager({
   }, []);
 
   useEffect(() => {
+    const selectedBuilding = buildings.find((building) =>
+      String(building.id) === String(meta.buildingId) ||
+      (meta.buildingName && building.name?.toLowerCase() === meta.buildingName.toLowerCase())
+    );
+    if (!selectedBuilding) {
+      if (isLoading) return;
+      const selectedCluster = clusters.find((cluster) => String(cluster.id) === String(meta.clusterId));
+      if (meta.buildingId || meta.buildingName || (meta.clusterId && !selectedCluster)) {
+        setMeta((current) => ({
+          ...current,
+          buildingId: '',
+          buildingName: '',
+          clusterId: selectedCluster?.id || '',
+          locationName: selectedCluster?.name || '',
+        }));
+      }
+      return;
+    }
+    const selectedCluster = clusters.find((cluster) => String(cluster.id) === String(selectedBuilding.clusterId));
+    if (String(meta.buildingId || '') !== String(selectedBuilding.id) ||
+      String(meta.clusterId || '') !== String(selectedBuilding.clusterId || '') ||
+      (selectedCluster && meta.locationName !== selectedCluster.name)) {
+      setMeta((current) => ({
+        ...current,
+        buildingId: selectedBuilding.id,
+        clusterId: selectedBuilding.clusterId || '',
+        buildingName: selectedBuilding.name,
+        locationName: selectedCluster?.name || '',
+      }));
+    }
+  }, [buildings, clusters, isLoading, meta.buildingId, meta.buildingName, meta.clusterId, meta.locationName]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ mode, hasUploadedExcel, meta, rows }));
     } catch (e) {
@@ -160,6 +325,193 @@ export default function HandoverTakeoverManager({
   const updateRow = (rowId, patch) => {
     setRows((prev) =>
       prev.map((r) => (r.id === rowId ? { ...r, ...patch } : r))
+    );
+  };
+
+  const normalizeCatalogName = (value) => String(value || '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+  const findCatalogCategory = (name) => {
+    const normalized = normalizeCatalogName(name);
+    if (!normalized) return null;
+    return complaintCatalog.find((category) => normalizeCatalogName(category.name) === normalized) ||
+      complaintCatalog.find((category) => {
+        const current = normalizeCatalogName(category.name);
+        if (current.length >= 4 && normalized.length >= 4 && (current.includes(normalized) || normalized.includes(current))) {
+          return true;
+        }
+        const requestedWords = normalized.split(' ').filter((word) => word.length >= 5);
+        const catalogWords = current.split(' ').filter((word) => word.length >= 5);
+        return requestedWords.some((requested) => catalogWords.some((candidate) =>
+          requested.slice(0, 6) === candidate.slice(0, 6)
+        ));
+      }) || null;
+  };
+
+  const resolveComplaintCatalogFields = (categoryName, problemName) => {
+    const normalizedProblem = normalizeCatalogName(problemName);
+    const allProblems = complaintCatalog.flatMap((category) =>
+      (category.problems || []).map((problem) => ({ ...problem, category }))
+    );
+    const exactProblem = allProblems.find((item) => normalizeCatalogName(item.name) === normalizedProblem);
+    const partialProblems = normalizedProblem
+      ? allProblems.filter((item) => {
+        const candidate = normalizeCatalogName(item.name);
+        return candidate.length >= 4 && normalizedProblem.length >= 4 &&
+          (candidate.includes(normalizedProblem) || normalizedProblem.includes(candidate));
+      })
+      : [];
+    const matched = exactProblem || (partialProblems.length === 1 ? partialProblems[0] : null);
+    const problemOwner = matched?.category;
+    const matchedProblem = matched;
+    const category = problemOwner || findCatalogCategory(categoryName);
+    return {
+      ...(category ? { category: category.name } : {}),
+      ...(matchedProblem ? { equipmentName: matchedProblem.name } : {}),
+    };
+  };
+
+  const saveComplaintCatalog = (nextCatalog) => {
+    setComplaintCatalog(nextCatalog);
+    saveComplaintCategoriesToStorage(nextCatalog);
+    onUpdateComplaintCategories?.(nextCatalog);
+  };
+
+  const handleCreateComplaintCategory = async (rowId, rawName, onSelect = null) => {
+    const name = String(rawName || '').trim();
+    if (!name) return;
+    const duplicate = findCatalogCategory(name);
+    if (duplicate) {
+      if (onSelect) onSelect(duplicate.name);
+      else updateRow(rowId, { category: duplicate.name, equipmentName: '' });
+      return;
+    }
+    if (!canAddComplaintCatalog) {
+      notify('Only staff with complaint catalog access can add a category.', 'warning');
+      return;
+    }
+
+    const record = { id: `cat_${Date.now()}`, name, problems: [] };
+    const result = await syncComplaintCategoryToSupabase(record);
+    if (!result.success && !result.localOnly) {
+      notify(`Category was not saved: ${result.error || 'Supabase sync failed.'}`, 'error');
+      return;
+    }
+
+    const nextCatalog = [...complaintCatalog, record].sort((a, b) => a.name.localeCompare(b.name));
+    saveComplaintCatalog(nextCatalog);
+    if (onSelect) onSelect(record.name);
+    else updateRow(rowId, { category: record.name, equipmentName: '' });
+    notify(
+      result.localOnly ? `Category "${name}" added locally.` : `Category "${name}" added to the complaint catalog.`,
+      result.localOnly ? 'warning' : 'success'
+    );
+  };
+
+  const selectComplaintProblem = (rowId, problemName) => {
+    const owner = complaintCatalog.find((category) =>
+      (category.problems || []).some((problem) =>
+        String(problem.name).toLowerCase() === String(problemName).toLowerCase()
+      )
+    );
+    updateRow(rowId, {
+      ...(owner ? { category: owner.name } : {}),
+      equipmentName: problemName,
+    });
+  };
+
+  const handleCreateComplaintProblem = async (row, rawName, onSelect = null) => {
+    const name = String(rawName || '').trim();
+    if (!name) return;
+    const existingCategory = complaintCatalog.find((category) =>
+      (category.problems || []).some((problem) =>
+        normalizeCatalogName(problem.name) === normalizeCatalogName(name)
+      )
+    );
+    if (existingCategory) {
+      const existingProblem = existingCategory.problems.find((problem) =>
+        normalizeCatalogName(problem.name) === normalizeCatalogName(name)
+      );
+      if (onSelect) onSelect(existingCategory.name, existingProblem.name);
+      else updateRow(row.id, { category: existingCategory.name, equipmentName: existingProblem.name });
+      return;
+    }
+    if (!canAddComplaintCatalog) {
+      notify('Only staff with complaint catalog access can add a problem.', 'warning');
+      return;
+    }
+
+    const categoryGuess = detectCategoryRule(name).category;
+    const inferredCategory = normalizeCatalogName(categoryGuess) === 'general maintenance'
+      ? null
+      : findCatalogCategory(categoryGuess);
+    const selectedCategory = findCatalogCategory(row.category);
+    const targetCategory = inferredCategory || selectedCategory;
+    if (!targetCategory) {
+      notify(
+        normalizeCatalogName(categoryGuess) === 'general maintenance'
+          ? 'Select a complaint category first, or add the inferred category from the category dropdown.'
+          : `No active "${categoryGuess}" category was found in the complaint catalog. Add it from the category dropdown, then add this problem.`,
+        'warning'
+      );
+      return;
+    }
+
+    const record = {
+      id: `prob_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+    };
+    const result = await syncComplaintProblemToSupabase(record, targetCategory.id);
+    if (!result.success && !result.localOnly) {
+      notify(`Problem was not saved: ${result.error || 'Supabase sync failed.'}`, 'error');
+      return;
+    }
+
+    const nextCatalog = complaintCatalog.map((category) =>
+      String(category.id) === String(targetCategory.id)
+        ? { ...category, problems: [...(category.problems || []), record].sort((a, b) => a.name.localeCompare(b.name)) }
+        : category
+    );
+    saveComplaintCatalog(nextCatalog);
+    if (onSelect) onSelect(targetCategory.name, record.name);
+    else updateRow(row.id, { category: targetCategory.name, equipmentName: record.name });
+    notify(
+      result.localOnly
+        ? `Problem "${name}" added locally under ${targetCategory.name}.`
+        : `Problem "${name}" saved under ${targetCategory.name}.`,
+      result.localOnly ? 'warning' : 'success'
+    );
+  };
+
+  const complaintCategoryOptions = (currentName = '') => {
+    const options = complaintCatalog.map((category) => ({
+      value: category.name,
+      label: category.name,
+    }));
+    if (currentName && !options.some((option) => option.value === currentName)) {
+      options.push({ value: currentName, label: currentName, isCatalog: false });
+    }
+    return options;
+  };
+
+  const complaintProblemOptions = () => {
+    const seen = new Set();
+    return complaintCatalog.flatMap((category) =>
+      (category.problems || [])
+        .filter((problem) => {
+          const key = normalizeCatalogName(problem.name);
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .map((problem) => ({
+          value: problem.name,
+          label: problem.name,
+          sublabel: category.name,
+        }))
     );
   };
 
@@ -213,66 +565,43 @@ export default function HandoverTakeoverManager({
   };
 
   const handlePhotoUpload = async (rowId, field, file) => {
-    if (!file) return;
+    if (!file) return null;
     try {
       const dataUrl = await compressImageFile(file);
       updateRow(rowId, { [field]: dataUrl });
-
-      if (autoAiOnPhoto) {
-        await handleRunPhotoAI(rowId, dataUrl, file.name);
-      }
+      return dataUrl;
     } catch (err) {
       console.error('Photo upload error:', err);
       notify('Could not process photo.', 'error');
+      return null;
     }
   };
 
-  const handleRunPhotoAI = async (rowId, imageOverride = null, hint = '') => {
-    const targetRow = rows.find((r) => r.id === rowId);
-    const img =
-      imageOverride ||
-      (mode === 'handover'
-        ? targetRow?.closurePhoto || targetRow?.beforePhoto
-        : targetRow?.beforePhoto || targetRow?.closurePhoto);
+  const handleRowPhotoUploadAndDetect = async (rowId, file) => {
+    if (!file) return;
+    const dataUrl = await handlePhotoUpload(rowId, 'beforePhoto', file);
+    if (!dataUrl || mode !== 'takeover') return;
 
-    if (!img) {
-      notify('Upload a photo first to run AI detection.', 'warning');
-      return;
-    }
-
-    setAiBusyRowId(rowId);
+    setPhotoAiRowId(rowId);
     try {
-      const aiRes = await analyzeSnagPhotoWithAI(
-        img,
-        mode,
-        hint || targetRow?.equipmentName || targetRow?.description || ''
-      );
-
-      if (mode === 'handover') {
-        updateRow(rowId, {
-          status: aiRes.status || 'Closed',
-          closureDate: targetRow?.closureDate || new Date().toLocaleDateString('en-GB'),
-          remarks: aiRes.remarks || aiRes.snagDescription || targetRow?.remarks,
-        });
-      } else {
-        updateRow(rowId, {
-          category: aiRes.category || targetRow?.category,
-          equipmentName: aiRes.equipmentName || targetRow?.equipmentName,
-          description: aiRes.snagDescription || targetRow?.description,
-          priority: aiRes.priority || targetRow?.priority,
-          unitRate: Number(aiRes.estimatedRate ?? targetRow?.unitRate ?? 0),
-          remarks: aiRes.remarks || targetRow?.remarks,
-        });
-      }
-      notify(
-        aiRes.source === 'gemini-vision'
-          ? 'Gemini Vision analyzed photo & filled fields.'
-          : aiRes.source === 'openai-vision'
-            ? 'OpenAI Vision analyzed photo & filled fields.'
-            : 'Smart local detector pre-filled fields (click AI Settings to add Gemini key).'
-      );
+      const aiRes = await analyzeSnagPhotoWithAI(dataUrl, mode, '', complaintCatalog);
+      const catalogFields = resolveComplaintCatalogFields(aiRes.category, aiRes.equipmentName);
+      const patch = {};
+      if (catalogFields.category || aiRes.category) patch.category = catalogFields.category || aiRes.category;
+      if (catalogFields.equipmentName || aiRes.equipmentName) patch.equipmentName = catalogFields.equipmentName || aiRes.equipmentName;
+      if (aiRes.snagDescription) patch.description = aiRes.snagDescription;
+      if (aiRes.priority) patch.priority = aiRes.priority;
+      if (aiRes.remarks) patch.remarks = aiRes.remarks;
+      const estimatedRate = Number(aiRes.estimatedRate);
+      if (estimatedRate > 0) patch.unitRate = estimatedRate;
+      updateRow(rowId, patch);
+      const detected = [patch.category, patch.equipmentName].filter(Boolean).join(' → ');
+      notify('Photo analyzed and filled into this snag row.' + (detected ? ' Detected: ' + detected + '.' : ''));
+    } catch (error) {
+      console.error('Snag row photo analysis failed:', error);
+      notify('Photo attached, but AI analysis failed: ' + (error?.message || 'enter the fields manually.'), 'error');
     } finally {
-      setAiBusyRowId(null);
+      setPhotoAiRowId((current) => current === rowId ? null : current);
     }
   };
 
@@ -304,225 +633,232 @@ export default function HandoverTakeoverManager({
     return next;
   };
 
-  const queueVoiceDraft = (parsed, targetId = null) => {
-    if (!parsed || parsed.error) {
-      notify(parsed?.error || 'Could not extract fields from voice.', 'warning');
+  const mergeVoiceFieldsIntoRow = (row, parsed) => {
+    const replaced = applyStringReplacement(row, parsed.replaceFrom, parsed.replaceTo);
+    const catalogFields = resolveComplaintCatalogFields(parsed.category, parsed.equipmentName);
+    const transcript = String(parsed.transcript || '');
+    const hasExplicitPriority = /\b(normal|urgent|emergency|critical|high|asap)\b/i.test(transcript);
+    const hasExplicitStatus = /\b(open|closed|close|done|fixed|rectified|in progress|ongoing|working on)\b/i.test(transcript);
+    const hasExplicitQuantity = /\b(?:qty|quantity)\b|\b\d+\s*(?:nos?|pcs?|pieces?|units?|jobs?|meters?|m2)\b/i.test(transcript);
+    const parsedCategory = catalogFields.category || parsed.category;
+    const preserveCategory = normalizeCatalogName(parsedCategory) === 'general maintenance' &&
+      normalizeCatalogName(replaced.category) !== 'general maintenance';
+    const status = hasExplicitStatus
+      ? parsed.status || replaced.status
+      : replaced.status || (mode === 'handover' ? 'Closed' : 'Open');
+    return {
+      ...replaced,
+      snagDate: parsed.snagDate || replaced.snagDate,
+      category: preserveCategory ? replaced.category : parsedCategory || replaced.category,
+      equipmentName: catalogFields.equipmentName || parsed.equipmentName || replaced.equipmentName,
+      description: parsed.snagDescription || parsed.description || replaced.description,
+      qty: parsed.qty && Number(parsed.qty) > 0 && (Number(parsed.qty) !== 1 || hasExplicitQuantity)
+        ? Number(parsed.qty)
+        : replaced.qty || 1,
+      unit: parsed.unit || replaced.unit || 'Job',
+      priority: parsed.priority && (hasExplicitPriority || parsed.priority !== 'Normal')
+        ? parsed.priority
+        : replaced.priority || 'Normal',
+      unitRate: Number(parsed.unitRate) > 0 ? Number(parsed.unitRate) : replaced.unitRate ?? 0,
+      floor: parsed.floor || replaced.floor,
+      location: parsed.location || replaced.location || meta.locationName || '',
+      flatArea: parsed.flatArea || replaced.flatArea,
+      beforePhoto: parsed.beforePhoto || replaced.beforePhoto,
+      closurePhoto: parsed.closurePhoto || replaced.closurePhoto,
+      status,
+      responsibleParty: parsed.responsibleParty || replaced.responsibleParty || meta.managedBy || 'Al Bazzam Team',
+      targetDate: parsed.targetDate || replaced.targetDate,
+      closureDate: parsed.closureDate || (status === 'Closed'
+        ? replaced.closureDate || new Date().toLocaleDateString('en-GB')
+        : replaced.closureDate),
+      remarks: parsed.remarks || replaced.remarks,
+    };
+  };
+
+  const isBlankSnagRow = (row) =>
+    !String(row.equipmentName || '').trim() &&
+    !String(row.description || '').trim() &&
+    !String(row.beforePhoto || '').trim() &&
+    !String(row.flatArea || '').trim();
+
+  const resetVoiceInput = () => {
+    voiceDraftEpochRef.current += 1;
+    if (isListening) stopVoiceCapture(true);
+    setVoiceTranscript('');
+    setVoiceTargetRowId(null);
+    activeVoiceRowIdRef.current = null;
+    voiceBufferRef.current = '';
+    latestTranscriptRef.current = '';
+  };
+
+  const releaseVoiceRowTarget = () => {
+    activeVoiceRowIdRef.current = null;
+    setVoiceTargetRowId(null);
+  };
+
+  const applyVoiceResult = (parsedInput, targetId = null, draftEpoch = voiceDraftEpochRef.current, silent = false) => {
+    if (draftEpoch !== voiceDraftEpochRef.current) return;
+    if (!parsedInput || parsedInput.error) {
+      notify(parsedInput?.error || 'Could not extract fields from voice.', 'warning');
       return;
     }
 
+    let parsed = parsedInput;
     if (parsed.action === 'clear_all') {
-      setVoiceTranscript('');
-      voiceBufferRef.current = '';
-      setPendingVoiceDraft(null);
-      notify('Cleared voice text and preview draft.', 'info');
+      resetVoiceInput();
+      notify('Cleared voice text.', 'info');
       return;
     }
-
     if (parsed.action === 'clear_rows') {
-      setVoiceTranscript('');
-      voiceBufferRef.current = '';
-      setPendingVoiceDraft(null);
+      resetVoiceInput();
       setRows([createEmptyRow(1)]);
       notify('Cleared all table rows.', 'info');
       return;
     }
-
     if (parsed.action === 'approve') {
-      if (pendingVoiceDraft) {
-        approveVoiceDraft();
-      } else {
-        notify('No pending voice draft to approve.', 'warning');
-      }
+      if (!silent) releaseVoiceRowTarget();
+      notify('Voice fields are already filled in the snag row.', 'info');
       return;
     }
-
     if (parsed.action === 'export_excel') {
+      if (!silent) releaseVoiceRowTarget();
       handleExportExcel();
       return;
     }
-
     if (parsed.action === 'stop_voice') {
       stopVoiceCapture(true);
+      if (!silent) releaseVoiceRowTarget();
       notify('Voice listening stopped.', 'info');
       return;
     }
 
-    // If a draft is already open on screen, merge any replacement ("edit 2016 to 2026")
-    // or newly spoken/parsed fields (e.g. "category gift") directly into the existing draft!
-    if (
-      pendingVoiceDraft &&
-      !parsed.targetSn &&
-      !targetId &&
-      parsed.action !== 'delete'
-    ) {
-      setPendingVoiceDraft((prev) => {
-        if (!prev) return prev;
-        let updatedParsed = applyStringReplacement(
-          prev.parsed,
-          parsed.replaceFrom,
-          parsed.replaceTo
-        );
-        const nonEmptyUpdates = Object.fromEntries(
-          Object.entries(parsed).filter(
-            ([k, v]) =>
-              !['action', 'targetSn', 'replaceFrom', 'replaceTo', 'transcript', 'source'].includes(k) &&
-              v !== '' &&
-              v !== null &&
-              v !== undefined &&
-              !(k === 'category' && v === 'General Maintenance' && prev.parsed.category && prev.parsed.category !== 'General Maintenance') &&
-              !(k === 'unitRate' && v === 0 && prev.parsed.unitRate > 0)
-          )
-        );
-        updatedParsed = { ...updatedParsed, ...nonEmptyUpdates };
-        return { ...prev, parsed: updatedParsed };
-      });
-      notify(
-        parsed.replaceFrom && parsed.replaceTo
-          ? `Updated "${parsed.replaceFrom}" → "${parsed.replaceTo}" on preview.`
-          : 'Auto-filled fields into preview.'
-      );
-      return;
+    parsed = { ...parsed, ...resolveComplaintCatalogFields(parsed.category, parsed.equipmentName) };
+    if (!parsed.location && (parsed.clusterName || parsed.buildingName)) {
+      const clusterLabel = parsed.clusterName
+        ? 'Cluster ' + String(parsed.clusterName).replace(/^cluster\s+/i, '')
+        : '';
+      const buildingLabel = parsed.buildingName
+        ? 'Building ' + String(parsed.buildingName).replace(/^(?:building|tower|block|wing)\s+/i, '')
+        : '';
+      parsed.location = [clusterLabel, buildingLabel].filter(Boolean).join(', ');
     }
-
-    const inferredTargetId =
-      targetId ||
-      (parsed.targetSn ? rows[parsed.targetSn - 1]?.id || null : null);
-
-    setPendingVoiceDraft({
-      parsed: {
-        ...parsed,
-        action: targetId && (!parsed.action || parsed.action === 'add')
-          ? 'edit'
-          : parsed.action || 'add',
-      },
-      targetId: inferredTargetId,
-    });
-    notify('Voice parsed — review & click Approve to apply.', 'info');
-  };
-
-  const approveVoiceDraft = () => {
-    if (!pendingVoiceDraft) return;
-    const { parsed, targetId } = pendingVoiceDraft;
-    const action = parsed.action || (targetId ? 'edit' : 'add');
+    const comparableName = (value) => normalizeCatalogName(value)
+      .replace(/^(?:cluster|building|tower|block|wing)\s+/, '');
+    const spokenCluster = comparableName(parsed.clusterName);
+    const spokenBuilding = comparableName(parsed.buildingName);
+    const matchedBuilding = spokenBuilding
+      ? buildings.find((building) => [building.name, building.buildingNumber, building.code, building.number]
+        .some((value) => comparableName(value) === spokenBuilding))
+      : null;
+    const matchedCluster = matchedBuilding
+      ? clusters.find((cluster) => String(cluster.id) === String(matchedBuilding.clusterId))
+      : spokenCluster
+        ? clusters.find((cluster) => [cluster.name, cluster.code]
+          .some((value) => comparableName(value) === spokenCluster))
+        : null;
+    const matchedClient = parsed.clientName
+      ? clients.find((client) => normalizeCatalogName(client.name) === normalizeCatalogName(parsed.clientName))
+      : null;
+    if (matchedBuilding || matchedCluster || matchedClient) {
+      setMeta((current) => ({
+        ...current,
+        ...(matchedCluster ? {
+          clusterId: matchedCluster.id,
+          locationName: matchedCluster.name,
+        } : {}),
+        ...(matchedBuilding ? {
+          buildingId: matchedBuilding.id,
+          buildingName: matchedBuilding.name,
+          clusterId: matchedBuilding.clusterId || matchedCluster?.id || current.clusterId,
+          locationName: matchedCluster?.name || current.locationName,
+        } : spokenCluster && matchedCluster ? { buildingId: '', buildingName: '' } : {}),
+        ...(matchedClient ? { clientName: matchedClient.name } : {}),
+      }));
+    }
+    const explicitTargetId = parsed.targetSn
+      ? rows[Number(parsed.targetSn) - 1]?.id || null
+      : null;
+    const resolvedTargetId = explicitTargetId || targetId || activeVoiceRowIdRef.current;
+    const action = parsed.action || (resolvedTargetId ? 'edit' : 'add');
 
     if (action === 'delete') {
-      const snToDelete = parsed.targetSn;
-      const deleteId =
-        targetId || (snToDelete ? rows[snToDelete - 1]?.id : null);
-      if (!deleteId) {
-        notify(`Row S.N ${snToDelete || ''} not found to delete.`, 'warning');
+      if (!resolvedTargetId) {
+        notify('The row to delete could not be found.', 'warning');
         return;
       }
-      removeRow(deleteId);
-      setPendingVoiceDraft(null);
-      notify(`Deleted S.N ${snToDelete || ''} row.`);
+      removeRow(resolvedTargetId);
+      if (activeVoiceRowIdRef.current === resolvedTargetId || !silent) releaseVoiceRowTarget();
+      if (!silent) notify('Deleted the requested snag row.');
+      return;
+    }
+    if (action === 'edit' && !resolvedTargetId) {
+      notify('The row to update could not be found.', 'warning');
       return;
     }
 
-    if (action === 'edit' || targetId) {
-      const snToEdit = parsed.targetSn;
-      const editId = targetId || (snToEdit ? rows[snToEdit - 1]?.id : null);
-      if (!editId) {
-        notify(`Row S.N ${snToEdit || ''} not found to edit.`, 'warning');
-        return;
+    let rowId = resolvedTargetId;
+    let newRow = null;
+    if (!rowId) {
+      const blankRow = rows.find(isBlankSnagRow);
+      rowId = blankRow?.id || null;
+      if (!rowId) {
+        newRow = {
+          ...createEmptyRow(rows.length + 1),
+          status: mode === 'handover' ? 'Closed' : 'Open',
+          location: meta.locationName || '',
+          responsibleParty: meta.managedBy || 'Al Bazzam Team',
+        };
+        rowId = newRow.id;
       }
-
-      setRows((prev) =>
-        prev.map((existing) => {
-          if (existing.id !== editId) return existing;
-          const replaced = applyStringReplacement(
-            existing,
-            parsed.replaceFrom,
-            parsed.replaceTo
-          );
-          if (mode === 'handover') {
-            return {
-              ...replaced,
-              snagDate: parsed.snagDate || replaced.snagDate,
-              status: parsed.status || replaced.status || 'Closed',
-              responsibleParty: parsed.responsibleParty || replaced.responsibleParty,
-              targetDate: parsed.targetDate || replaced.targetDate,
-              closureDate:
-                parsed.closureDate ||
-                (parsed.status === 'Closed'
-                  ? replaced.closureDate || new Date().toLocaleDateString('en-GB')
-                  : replaced.closureDate),
-              unitRate: parsed.unitRate > 0 ? Number(parsed.unitRate) : replaced.unitRate,
-              closurePhoto: parsed.closurePhoto || replaced.closurePhoto,
-              beforePhoto: parsed.beforePhoto || replaced.beforePhoto,
-              remarks: parsed.remarks || parsed.snagDescription || replaced.remarks,
-            };
-          }
-          return {
-            ...replaced,
-            snagDate: parsed.snagDate || replaced.snagDate,
-            category: parsed.category || replaced.category,
-            equipmentName: parsed.equipmentName || replaced.equipmentName,
-            description: parsed.snagDescription || replaced.description,
-            qty: parsed.qty ? Number(parsed.qty) : replaced.qty || 1,
-            unit: parsed.unit || replaced.unit || 'Job',
-            priority: parsed.priority || replaced.priority || 'Normal',
-            unitRate: parsed.unitRate > 0 ? Number(parsed.unitRate) : replaced.unitRate ?? 0,
-            floor: parsed.floor || replaced.floor,
-            location: parsed.location || replaced.location,
-            flatArea: parsed.flatArea || replaced.flatArea,
-            beforePhoto: parsed.beforePhoto || replaced.beforePhoto,
-            closurePhoto: parsed.closurePhoto || replaced.closurePhoto,
-            status: parsed.status || replaced.status,
-            responsibleParty: parsed.responsibleParty || replaced.responsibleParty,
-            targetDate: parsed.targetDate || replaced.targetDate,
-            closureDate: parsed.closureDate || replaced.closureDate,
-            remarks: parsed.remarks || replaced.remarks,
-          };
-        })
-      );
-      setPendingVoiceDraft(null);
-      notify(`Updated S.N ${snToEdit || ''} row.`);
-      return;
     }
 
-    setRows((prev) => {
-      const newRow = {
-        ...createEmptyRow(prev.length + 1),
-        snagDate: parsed.snagDate || new Date().toLocaleDateString('en-GB'),
-        category: parsed.category || 'General Maintenance',
-        equipmentName: parsed.equipmentName || '',
-        description: parsed.snagDescription || parsed.transcript || '',
-        qty: parsed.qty ? Number(parsed.qty) : 1,
-        unit: parsed.unit || 'Job',
-        priority: parsed.priority || 'Normal',
-        unitRate: Number(parsed.unitRate || 0),
-        floor: parsed.floor || '',
-        location: parsed.location || meta.locationName || '',
-        flatArea: parsed.flatArea || '',
-        beforePhoto: parsed.beforePhoto || '',
-        closurePhoto: parsed.closurePhoto || '',
-        status: parsed.status || (mode === 'handover' ? 'Closed' : 'Open'),
-        responsibleParty: parsed.responsibleParty || meta.managedBy || 'Al Bazzam Team',
-        targetDate: parsed.targetDate || '',
-        closureDate: parsed.closureDate || (parsed.status === 'Closed' ? new Date().toLocaleDateString('en-GB') : ''),
-        remarks: parsed.remarks || '',
-      };
-      const isFirstBlank =
-        prev.length === 1 && !prev[0].description && !prev[0].equipmentName;
-      const next = isFirstBlank ? [{ ...newRow, sn: 1 }] : [...prev, newRow];
-      return next.map((r, i) => ({ ...r, sn: i + 1 }));
+    activeVoiceRowIdRef.current = rowId;
+    setVoiceTargetRowId(rowId);
+    setRows((previous) => {
+      const exists = previous.some((row) => row.id === rowId);
+      if (exists) {
+        return previous.map((row) => row.id === rowId
+          ? mergeVoiceFieldsIntoRow(row, parsed)
+          : row).map((row, index) => ({ ...row, sn: index + 1 }));
+      }
+      const nextRow = mergeVoiceFieldsIntoRow(newRow || createEmptyRow(previous.length + 1), parsed);
+      return [...previous, nextRow].map((row, index) => ({ ...row, sn: index + 1 }));
     });
-    setPendingVoiceDraft(null);
-    notify('Approved & added new snag row.');
-  };
 
+    if (!silent) {
+      const rowNumber = rows.findIndex((row) => row.id === rowId) + 1 || rows.length + 1;
+      notify('Voice filled snag row S.N ' + rowNumber + '. You can edit the fields directly.');
+      releaseVoiceRowTarget();
+    }
+  };
   const startVoiceCapture = async (targetRowId = null) => {
+    let draftEpoch = ++voiceDraftEpochRef.current;
+    let voiceRowId = targetRowId || activeVoiceRowIdRef.current || rows.find(isBlankSnagRow)?.id || null;
+    if (!voiceRowId) {
+      const emptyRow = {
+        ...createEmptyRow(rows.length + 1),
+        status: mode === 'handover' ? 'Closed' : 'Open',
+        location: meta.locationName || '',
+        responsibleParty: meta.managedBy || 'Al Bazzam Team',
+      };
+      voiceRowId = emptyRow.id;
+      setRows((previous) => [...previous, emptyRow].map((row, index) => ({ ...row, sn: index + 1 })));
+    }
+    activeVoiceRowIdRef.current = voiceRowId;
+    targetRowId = voiceRowId;
     setVoiceTargetRowId(targetRowId);
     manualStopRef.current = false;
+    skipNextOnEndRef.current = false;
     voiceBufferRef.current = '';
+    latestTranscriptRef.current = '';
+    setVoiceTranscript('');
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (SpeechRec) {
       const launchRecognition = () => {
         try {
           const rec = new SpeechRec();
-          rec.lang = 'en-US';
+          rec.lang = voiceLang || 'en-US';
           rec.interimResults = true;
           rec.continuous = true;
           let sessionFinal = '';
@@ -546,11 +882,14 @@ export default function HandoverTakeoverManager({
               const rawPhrase = String(latestResult[0].transcript || '').trim();
               const spokenPhrase = rawPhrase.toLowerCase();
               if (/^(?:clear\s+all|clear|discard|cancel|reset)$/.test(spokenPhrase)) {
+                draftEpoch = ++voiceDraftEpochRef.current;
                 voiceBufferRef.current = '';
                 sessionFinal = '';
+                latestTranscriptRef.current = '';
                 setVoiceTranscript('');
-                setPendingVoiceDraft(null);
-                notify('Cleared voice text and preview draft.', 'info');
+                activeVoiceRowIdRef.current = null;
+                setVoiceTargetRowId(null);
+                notify('Cleared voice text.', 'info');
                 return;
               }
               if (/^(?:stop\s+listening|stop\s+voice|stop)$/.test(spokenPhrase)) {
@@ -559,7 +898,7 @@ export default function HandoverTakeoverManager({
                 return;
               }
               if (/^(?:approve|confirm|apply)$/.test(spokenPhrase)) {
-                approveVoiceDraft();
+                notify('Voice fields are filled directly in the snag row.', 'info');
                 return;
               }
               if (/^(?:download\s+excel|export\s+excel)$/.test(spokenPhrase)) {
@@ -567,38 +906,15 @@ export default function HandoverTakeoverManager({
                 return;
               }
 
-              // Live incremental autofill: parse each finalized phrase and merge into preview immediately
+              // Fill the active editable row as finalized speech is recognized.
               if (rawPhrase) {
-                parseVoiceSnagWithAI({ transcript: rawPhrase, mode }).then((parsed) => {
-                  if (!parsed || parsed.error) return;
-                  setPendingVoiceDraft((prev) => {
-                    if (!prev || parsed.targetSn || targetRowId) {
-                      const inferredId = targetRowId || (parsed.targetSn ? rows[parsed.targetSn - 1]?.id || null : null);
-                      return {
-                        parsed: {
-                          ...parsed,
-                          action: targetRowId && (!parsed.action || parsed.action === 'add')
-                            ? 'edit'
-                            : parsed.action || 'add',
-                        },
-                        targetId: prev?.targetId || inferredId,
-                      };
-                    }
-                    let updated = applyStringReplacement(prev.parsed, parsed.replaceFrom, parsed.replaceTo);
-                    const nonEmpty = Object.fromEntries(
-                      Object.entries(parsed).filter(
-                        ([k, v]) =>
-                          !['action', 'targetSn', 'replaceFrom', 'replaceTo', 'transcript', 'source'].includes(k) &&
-                          v !== '' &&
-                          v !== null &&
-                          v !== undefined &&
-                          !(k === 'category' && v === 'General Maintenance' && prev.parsed.category && prev.parsed.category !== 'General Maintenance') &&
-                          !(k === 'unitRate' && v === 0 && prev.parsed.unitRate > 0)
-                      )
-                    );
-                    updated = { ...updated, ...nonEmpty };
-                    return { ...prev, parsed: updated };
-                  });
+                const parseEpoch = draftEpoch;
+                parseVoiceSnagWithAI({ transcript: rawPhrase, mode }).then((parsedResult) => {
+                  if (!parsedResult || parsedResult.error) return;
+                  if (parseEpoch !== voiceDraftEpochRef.current) return;
+                  if (!['delete', 'clear_all', 'clear_rows', 'export_excel', 'stop_voice'].includes(parsedResult.action)) {
+                    applyVoiceResult(parsedResult, targetRowId, parseEpoch, true);
+                  }
                 });
               }
             }
@@ -606,6 +922,7 @@ export default function HandoverTakeoverManager({
             const combined = [voiceBufferRef.current, sessionFinal, interimChunk.trim()]
               .filter(Boolean)
               .join(' ');
+            latestTranscriptRef.current = combined;
             setVoiceTranscript(combined);
           };
 
@@ -636,23 +953,32 @@ export default function HandoverTakeoverManager({
             if (skipNextOnEndRef.current) {
               skipNextOnEndRef.current = false;
               voiceBufferRef.current = '';
+              latestTranscriptRef.current = '';
               setVoiceTranscript('');
+              activeVoiceRowIdRef.current = null;
+              setVoiceTargetRowId(null);
               return;
             }
-            const fullText = voiceBufferRef.current.trim();
+            const fullText = (voiceBufferRef.current || latestTranscriptRef.current || '').trim();
+            voiceBufferRef.current = '';
+            latestTranscriptRef.current = '';
             if (fullText) {
-              setVoiceTranscript('');
-              voiceBufferRef.current = '';
+              setVoiceTranscript(fullText);
               setIsProcessingVoice(true);
+              draftEpoch = ++voiceDraftEpochRef.current;
+              const parseEpoch = draftEpoch;
               try {
                 const parsed = await parseVoiceSnagWithAI({
                   transcript: fullText,
                   mode,
                 });
-                queueVoiceDraft(parsed, targetRowId);
+                applyVoiceResult(parsed, targetRowId, parseEpoch);
               } finally {
                 setIsProcessingVoice(false);
               }
+            } else {
+              activeVoiceRowIdRef.current = null;
+              setVoiceTargetRowId(null);
             }
           };
 
@@ -681,12 +1007,18 @@ export default function HandoverTakeoverManager({
       mr.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         setIsListening(false);
+        if (skipNextOnEndRef.current) {
+          skipNextOnEndRef.current = false;
+          audioChunksRef.current = [];
+          return;
+        }
         const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
         setIsProcessingVoice(true);
+        const parseEpoch = draftEpoch;
         try {
           const parsed = await parseVoiceSnagWithAI({ audioBlob: blob, mode });
           if (parsed.transcript) setVoiceTranscript(parsed.transcript);
-          queueVoiceDraft(parsed, targetRowId);
+          applyVoiceResult(parsed, targetRowId, parseEpoch);
         } finally {
           setIsProcessingVoice(false);
         }
@@ -703,11 +1035,15 @@ export default function HandoverTakeoverManager({
   const stopVoiceCapture = (skipParse = false) => {
     skipNextOnEndRef.current = Boolean(skipParse);
     manualStopRef.current = true;
-    if (recognitionRef.current && isListening) {
-      recognitionRef.current.stop();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch { }
     }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
+      try {
+        mediaRecorderRef.current.stop();
+      } catch { }
     }
     setIsListening(false);
   };
@@ -717,11 +1053,13 @@ export default function HandoverTakeoverManager({
     e.target.value = '';
     if (!file) return;
 
+    const draftEpoch = ++voiceDraftEpochRef.current;
+    const targetRowId = activeVoiceRowIdRef.current || voiceTargetRowId;
     setIsProcessingVoice(true);
     try {
       const parsed = await parseVoiceSnagWithAI({ audioBlob: file, mode });
       if (parsed.transcript) setVoiceTranscript(parsed.transcript);
-      queueVoiceDraft(parsed, voiceTargetRowId);
+      applyVoiceResult(parsed, targetRowId, draftEpoch);
     } finally {
       setIsProcessingVoice(false);
     }
@@ -730,9 +1068,11 @@ export default function HandoverTakeoverManager({
   const handleParseTypedVoiceText = async () => {
     const textToParse = voiceTranscript.trim();
     if (!textToParse) return;
+    const targetRowId = activeVoiceRowIdRef.current || voiceTargetRowId;
     if (isListening) {
       stopVoiceCapture(true);
     }
+    const draftEpoch = ++voiceDraftEpochRef.current;
     setVoiceTranscript('');
     voiceBufferRef.current = '';
     setIsProcessingVoice(true);
@@ -741,7 +1081,7 @@ export default function HandoverTakeoverManager({
         transcript: textToParse,
         mode,
       });
-      queueVoiceDraft(parsed, voiceTargetRowId);
+      applyVoiceResult(parsed, targetRowId, draftEpoch);
     } finally {
       setIsProcessingVoice(false);
     }
@@ -781,6 +1121,8 @@ export default function HandoverTakeoverManager({
   );
   const closedCount = rows.filter((r) => r.status === 'Closed').length;
   const handoverLocked = mode === 'handover' && !hasUploadedExcel;
+  const mobileRows = rows.map((row, idx) => ({ row, idx }));
+  if (mode === 'takeover') mobileRows.reverse();
 
   return (
     <div className="space-y-4">
@@ -792,13 +1134,13 @@ export default function HandoverTakeoverManager({
               Handover &amp; Takeover Snag Automation
             </h2>
             <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
-              AI Photo &amp; Voice Enabled
+              AI Voice Enabled
             </span>
           </div>
           <p className="text-xs text-neutral-500 mt-1">
             {mode === 'handover'
-              ? 'Handover Mode: Upload snag Excel, review incoming snags (A–N), and complete our responsible closure fields after the Before Photo column (O–T).'
-              : 'Takeover Mode: Capture site snags up to Before Photo (A–N) using manual entry, AI Photo Detection, or Voice Notes, then export to the exact Building Snag Template.'}
+              ? 'Handover Mode: Upload snag Excel, review incoming snags, and complete our responsible closure fields.'
+              : 'Takeover Mode: Capture site snags using manual entry, AI Photo Detection, or Voice Notes, then export to the exact Building Snag Template.'}
           </p>
         </div>
 
@@ -809,30 +1151,28 @@ export default function HandoverTakeoverManager({
                 setMode('handover');
                 setLockSnagCols(true);
               }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
-                mode === 'handover'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900'
-              }`}
+              className={`min-h-9 px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${mode === 'handover'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900'
+                }`}
             >
-              Handover (Fill After Photo O–T)
+              Handover
             </button>
             <button
               onClick={() => {
                 setMode('takeover');
                 setLockSnagCols(false);
               }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
-                mode === 'takeover'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900'
-              }`}
+              className={`min-h-9 px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${mode === 'takeover'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900'
+                }`}
             >
-              Takeover (Fill Up to Photo A–N)
+              Takeover
             </button>
           </div>
 
-          <label className="cursor-pointer px-3 py-2 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center gap-1.5">
+          <label className="min-h-9 cursor-pointer px-3 py-2 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center gap-1.5">
             {isImporting ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
@@ -850,7 +1190,7 @@ export default function HandoverTakeoverManager({
           <button
             onClick={handleExportExcel}
             disabled={isExporting || handoverLocked}
-            className="px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm disabled:opacity-60"
+            className="min-h-9 px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
           >
             {isExporting ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -888,1099 +1228,784 @@ export default function HandoverTakeoverManager({
           </label>
         </div>
       ) : (
-        <>
-      {/* Project Header Metadata */}
-      <div className="bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        <div>
-          <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-            Building / Project
-          </label>
-          <input
-            type="text"
-            list="ht-buildings-list"
-            value={meta.buildingName}
-            onChange={(e) => setMeta({ ...meta, buildingName: e.target.value })}
-            placeholder="e.g. Tower A / UBS 295"
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-          />
-          <datalist id="ht-buildings-list">
-            {buildings.map((b) => (
-              <option key={b.id || b.name} value={b.name} />
-            ))}
-          </datalist>
-        </div>
+        <div className="flex flex-col gap-4">
+          {/* Project Header Metadata */}
+          <div className="order-1 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <SearchableCombobox
+                label="Cluster"
+                value={meta.clusterId}
+                onChange={(clusterId) => {
+                  const cluster = clusters.find((item) => String(item.id) === String(clusterId));
+                  setMeta((current) => ({
+                    ...current,
+                    clusterId,
+                    locationName: cluster?.name || '',
+                    buildingId: '',
+                    buildingName: '',
+                  }));
+                }}
+                options={clusters.map((cluster) => ({
+                  value: cluster.id,
+                  label: `${cluster.name} (${cluster.code || 'Cluster'})`,
+                  sublabel: cluster.code || '',
+                }))}
+                placeholder="Search cluster..."
+                searchPlaceholder="Filter clusters..."
+                allowCreate={false}
+              />
+            </div>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-            Location / Cluster
-          </label>
-          <input
-            type="text"
-            value={meta.locationName}
-            onChange={(e) => setMeta({ ...meta, locationName: e.target.value })}
-            placeholder="e.g. Al Reem Island"
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-          />
-        </div>
+            <div>
+              <SearchableCombobox
+                label="Building / Project"
+                value={meta.buildingId}
+                onChange={(buildingId) => {
+                  const building = buildings.find((item) => String(item.id) === String(buildingId));
+                  const cluster = clusters.find((item) => String(item.id) === String(building?.clusterId));
+                  setMeta((current) => ({
+                    ...current,
+                    buildingId,
+                    buildingName: building?.name || '',
+                    clusterId: building?.clusterId || '',
+                    locationName: cluster?.name || '',
+                  }));
+                }}
+                options={buildings
+                  .filter((building) => !meta.clusterId || String(building.clusterId) === String(meta.clusterId))
+                  .map((building) => ({
+                    value: building.id,
+                    label: `${building.name} (${building.buildingNumber || 'No code'})`,
+                    sublabel: clusters.find((cluster) => String(cluster.id) === String(building.clusterId))?.name || '',
+                  }))}
+                placeholder="Search building..."
+                searchPlaceholder="Filter buildings..."
+                allowCreate={false}
+              />
+            </div>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-            Client
-          </label>
-          <select
-            value={meta.clientName}
-            onChange={(e) =>
-              setMeta({
-                ...meta,
-                clientName: e.target.value,
-                managedBy: e.target.value || meta.managedBy,
-              })
-            }
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-          >
-            <option value="">Select Client...</option>
-            {clients.map((c) => (
-              <option key={c.id || c.name} value={c.name}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
+                Client
+              </label>
+              <select
+                value={meta.clientName}
+                onChange={(e) =>
+                  setMeta({
+                    ...meta,
+                    clientName: e.target.value,
+                    managedBy: e.target.value || meta.managedBy,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              >
+                <option value="">Select Client...</option>
+                {clients.map((c) => (
+                  <option key={c.id || c.name} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-            Managed By
-          </label>
-          <input
-            type="text"
-            value={meta.managedBy}
-            onChange={(e) => setMeta({ ...meta, managedBy: e.target.value })}
-            placeholder="Al Bazzam Facilities"
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-          />
-        </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
+                Managed By
+              </label>
+              <input
+                type="text"
+                value={meta.managedBy}
+                onChange={(e) => setMeta({ ...meta, managedBy: e.target.value })}
+                placeholder="Al Bazzam Facilities"
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-            Inspection Date
-          </label>
-          <input
-            type="text"
-            value={meta.inspectionDate}
-            onChange={(e) => setMeta({ ...meta, inspectionDate: e.target.value })}
-            placeholder="DD/MM/YYYY"
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-          />
-        </div>
-      </div>
-
-      {/* AI Voice & Quick-Fill Automation Bar */}
-      <div className="bg-gradient-to-r from-indigo-50 via-blue-50 to-emerald-50 dark:from-indigo-950/30 dark:via-blue-950/20 dark:to-emerald-950/20 rounded-xl border border-indigo-200 dark:border-indigo-800/50 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            <span className="text-xs font-bold text-neutral-900 dark:text-white">
-              AI Voice &amp; Photo Auto-Fill Assistant
-            </span>
-            <span className="text-[11px] text-neutral-500">
-              Speak a complaint or closure note to auto-create/fill a row, or upload a photo for auto-detection.
-            </span>
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
+                Inspection Date
+              </label>
+              <input
+                type="text"
+                value={meta.inspectionDate}
+                onChange={(e) => setMeta({ ...meta, inspectionDate: e.target.value })}
+                placeholder="DD/MM/YYYY"
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoAiOnPhoto}
-                onChange={(e) => setAutoAiOnPhoto(e.target.checked)}
-                className="rounded border-neutral-300 text-indigo-600"
-              />
-              Auto-AI on Photo Upload
-            </label>
+          {/* AI Voice & Quick-Fill Automation Bar */}
+          <div className="order-2 bg-gradient-to-r from-indigo-50 via-blue-50 to-emerald-50 dark:from-indigo-950/30 dark:via-blue-950/20 dark:to-emerald-950/20 rounded-xl border border-indigo-200 dark:border-indigo-800/50 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <span className="text-xs font-bold text-neutral-900 dark:text-white">
+                  AI Voice Assistant
+                </span>
+                <span className="text-[11px] text-neutral-500">
+                  Speak a complaint to fill the editable snag row.
+                </span>
+              </div>
 
-            {mode === 'handover' && (
+
+            </div>
+
+            {/* Voice Format Guide */}
+            <div className="px-3 py-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-[11px] text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center gap-1.5">
+              <span className="font-bold">Voice Format Guide:</span>
+              <span>
+                Speak naturally with <strong>Issue + Floor / Flat ...</strong> — e.g.{' '}
+                <code className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-neutral-900 font-mono">
+                  &quot;Water leakage 10th Floor ........&quot;
+                </code>{' '}
+
+              </span>
+            </div>
+
+            <div className="flex flex-col md:flex-row gap-2">
               <button
-                onClick={() => setLockSnagCols((v) => !v)}
-                className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 flex items-center gap-1"
+                onClick={() => (isListening ? stopVoiceCapture() : startVoiceCapture(null))}
+                disabled={isProcessingVoice}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 transition-all ${isListening
+                  ? 'bg-red-600 hover:bg-red-700 text-white animate-pulse'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                  }`}
               >
-                {lockSnagCols ? (
+                {isListening ? (
                   <>
-                    <Lock className="w-3 h-3 text-amber-600" />
-                    <span>Snag Cols (A–N) Locked</span>
+                    <MicOff className="w-3.5 h-3.5" />
+                    <span>Stop Listening</span>
                   </>
                 ) : (
                   <>
-                    <Unlock className="w-3 h-3 text-emerald-600" />
-                    <span>Snag Cols Unlocked</span>
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>Speak to Add Snag</span>
                   </>
                 )}
               </button>
-            )}
-          </div>
-        </div>
 
-        <div className="flex flex-col md:flex-row gap-2">
-          <button
-            onClick={() => (isListening ? stopVoiceCapture() : startVoiceCapture(null))}
-            disabled={isProcessingVoice}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 transition-all ${
-              isListening
-                ? 'bg-red-600 hover:bg-red-700 text-white animate-pulse'
-                : 'bg-indigo-600 hover:bg-indigo-700 text-white'
-            }`}
-          >
-            {isListening ? (
-              <>
-                <MicOff className="w-3.5 h-3.5" />
-                <span>Stop Listening</span>
-              </>
-            ) : (
-              <>
-                <Mic className="w-3.5 h-3.5" />
-                <span>Speak to Add Snag</span>
-              </>
-            )}
-          </button>
+              <input
+                type="text"
+                value={voiceTranscript}
+                onChange={(e) => setVoiceTranscript(e.target.value)}
+                placeholder='Or type/paste voice note: e.g. "date 8 12 2026 category hvac description test"'
+                className="flex-1 px-3 py-2 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
 
-          <input
-            type="text"
-            value={voiceTranscript}
-            onChange={(e) => setVoiceTranscript(e.target.value)}
-            placeholder='Or type/paste voice note: e.g. "date 8 12 2026 category hvac description test"'
-            className="flex-1 px-3 py-2 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-900 dark:text-white"
-          />
-
-          <button
-            onClick={handleParseTypedVoiceText}
-            disabled={isProcessingVoice || !voiceTranscript.trim()}
-            className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 disabled:opacity-40 flex items-center justify-center gap-1.5 shrink-0"
-          >
-            {isProcessingVoice ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            <span>AI Parse &amp; Fill</span>
-          </button>
-        </div>
-
-        {/* Bulk Coordinator/Manager Controls in Handover Mode */}
-        {mode === 'handover' && (
-          <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-800/40 flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-              Coordinator Quick Bulk Fill (After Photo):
-            </span>
-            <select
-              value={bulkStatus}
-              onChange={(e) => setBulkStatus(e.target.value)}
-              className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-            >
-              {STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              list="ht-supervisors-list"
-              value={bulkParty}
-              onChange={(e) => setBulkParty(e.target.value)}
-              placeholder="Responsible Party"
-              className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-            />
-            <datalist id="ht-supervisors-list">
-              <option value="Al Bazzam Team" />
-              {supervisors.map((s) => (
-                <option key={s.id || s.name} value={s.name} />
-              ))}
-            </datalist>
-            <button
-              onClick={handleApplyBulkHandover}
-              className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"
-            >
-              Apply to All Rows
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Voice Preview & Approval Card (must approve before adding/editing/deleting row) */}
-      {pendingVoiceDraft && (
-        <div className="bg-white dark:bg-neutral-900 rounded-xl border-2 border-indigo-400 dark:border-indigo-600 p-4 space-y-3 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200">
-                {pendingVoiceDraft.parsed.action === 'delete'
-                  ? `Delete Row S.N ${pendingVoiceDraft.parsed.targetSn || '?'}`
-                  : pendingVoiceDraft.parsed.action === 'edit' || pendingVoiceDraft.targetId
-                    ? `Edit Row S.N ${pendingVoiceDraft.parsed.targetSn || ''}`
-                    : 'Add New Snag Row'}
-              </span>
-              <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                Review Voice Data Before Applying
-              </span>
+              <button
+                onClick={handleParseTypedVoiceText}
+                disabled={isProcessingVoice || !voiceTranscript.trim()}
+                className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 disabled:opacity-40 flex items-center justify-center gap-1.5 shrink-0"
+              >
+                {isProcessingVoice ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>AI Parse &amp; Fill</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setPendingVoiceDraft(null)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100"
-              >
-                Discard
-              </button>
-              <button
-                onClick={approveVoiceDraft}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold text-white flex items-center gap-1.5 ${
-                  pendingVoiceDraft.parsed.action === 'delete'
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-emerald-600 hover:bg-emerald-700'
-                }`}
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  {pendingVoiceDraft.parsed.action === 'delete'
-                    ? 'Approve Delete'
-                    : pendingVoiceDraft.parsed.action === 'edit' || pendingVoiceDraft.targetId
-                      ? 'Approve Update'
-                      : 'Approve & Add Row'}
+            {/* Bulk Coordinator/Manager Controls in Handover Mode */}
+            {mode === 'handover' && (
+              <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-800/40 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                  Coordinator Quick Bulk Fill (After Photo):
                 </span>
-              </button>
-            </div>
-          </div>
-
-          {pendingVoiceDraft.parsed.action !== 'delete' && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Date</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.snagDate || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, snagDate: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Category</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.category || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, category: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Equipment</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.equipmentName || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, equipmentName: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[10px] font-semibold text-neutral-500">Complaint / Description</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.snagDescription || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, snagDescription: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Priority</label>
                 <select
-                  value={pendingVoiceDraft.parsed.priority || 'Normal'}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, priority: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
+                  value={bulkStatus}
+                  onChange={(e) => setBulkStatus(e.target.value)}
+                  className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
                 >
-                  {PRIORITIES.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
+                  {STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
                     </option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Rate (AED)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={pendingVoiceDraft.parsed.unitRate || 0}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, unitRate: Number(e.target.value) || 0 },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Floor</label>
                 <input
                   type="text"
-                  value={pendingVoiceDraft.parsed.floor || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, floor: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
+                  list="ht-supervisors-list"
+                  value={bulkParty}
+                  onChange={(e) => setBulkParty(e.target.value)}
+                  placeholder="Responsible Party"
+                  className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
                 />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Flat / Area</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.flatArea || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, flatArea: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Status</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.status || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, status: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500">Responsible</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.responsibleParty || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, responsibleParty: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[10px] font-semibold text-neutral-500">Remarks</label>
-                <input
-                  type="text"
-                  value={pendingVoiceDraft.parsed.remarks || ''}
-                  onChange={(e) =>
-                    setPendingVoiceDraft((d) => ({
-                      ...d,
-                      parsed: { ...d.parsed, remarks: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-[11px]"
-                />
-              </div>
-
-              {/* Upload Photo Options in Voice Review Card */}
-              <div className="col-span-2 sm:col-span-3 lg:col-span-6 pt-2 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center gap-3">
-                <label className="cursor-pointer px-3 py-1.5 rounded-lg border border-dashed border-blue-400 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-[11px] font-semibold flex items-center gap-1.5">
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>{pendingVoiceDraft.parsed.beforePhoto ? 'Replace Before Photo (N)' : 'Upload Before Photo (N)'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      const dataUrl = await compressImageFile(file);
-                      setPendingVoiceDraft((d) => d ? { ...d, parsed: { ...d.parsed, beforePhoto: dataUrl } } : d);
-                      if (autoAiOnPhoto) {
-                        const aiRes = await analyzeSnagPhotoWithAI(dataUrl, mode, file.name);
-                        setPendingVoiceDraft((d) => {
-                          if (!d) return d;
-                          return {
-                            ...d,
-                            parsed: {
-                              ...d.parsed,
-                              beforePhoto: dataUrl,
-                              category: d.parsed.category && d.parsed.category !== 'General Maintenance' ? d.parsed.category : aiRes.category,
-                              equipmentName: d.parsed.equipmentName || aiRes.equipmentName,
-                              snagDescription: d.parsed.snagDescription || aiRes.snagDescription,
-                              priority: d.parsed.priority || aiRes.priority,
-                              unitRate: d.parsed.unitRate || aiRes.estimatedRate || 0,
-                            },
-                          };
-                        });
-                      }
-                    }}
-                  />
-                </label>
-                {pendingVoiceDraft.parsed.beforePhoto && (
-                  <img
-                    src={pendingVoiceDraft.parsed.beforePhoto}
-                    alt="Before preview"
-                    className="w-12 h-9 object-cover rounded border border-blue-300"
-                  />
-                )}
-
-                <label className="cursor-pointer px-3 py-1.5 rounded-lg border border-dashed border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center gap-1.5">
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>{pendingVoiceDraft.parsed.closurePhoto ? 'Replace Closure Photo (S)' : 'Upload Closure Photo (S)'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      const dataUrl = await compressImageFile(file);
-                      setPendingVoiceDraft((d) => d ? { ...d, parsed: { ...d.parsed, closurePhoto: dataUrl } } : d);
-                    }}
-                  />
-                </label>
-                {pendingVoiceDraft.parsed.closurePhoto && (
-                  <img
-                    src={pendingVoiceDraft.parsed.closurePhoto}
-                    alt="Closure preview"
-                    className="w-12 h-9 object-cover rounded border border-emerald-300"
-                  />
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Summary Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs">
-        <div className="flex items-center gap-4 text-neutral-600 dark:text-neutral-400">
-          <span>
-            Total Items: <strong className="text-neutral-900 dark:text-white">{rows.length}</strong>
-          </span>
-          <span>
-            Closed: <strong className="text-emerald-600">{closedCount}</strong>
-          </span>
-          <span>
-            Total Cost (AED):{' '}
-            <strong className="text-neutral-900 dark:text-white">
-              {totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </strong>
-          </span>
-        </div>
-
-        <button
-          onClick={addRow}
-          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add Snag Row</span>
-        </button>
-      </div>
-
-      {/* Mobile Card View (Android / iOS) */}
-      <div className="md:hidden space-y-3">
-        {rows.map((row, idx) => {
-          const snagDisabled = mode === 'handover' && lockSnagCols;
-          const isAiBusy = aiBusyRowId === row.id;
-          return (
-            <div
-              key={row.id}
-              className={`rounded-xl border p-3.5 space-y-3 ${
-                (idx + 1) % 2 === 1
-                  ? 'bg-[#D9E1F2]/40 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/40'
-                  : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-md bg-amber-400/90 text-neutral-900 text-xs font-bold">
-                    S.N {idx + 1}
-                  </span>
-                  <input
-                    type="text"
-                    disabled={snagDisabled}
-                    value={row.snagDate}
-                    onChange={(e) => updateRow(row.id, { snagDate: e.target.value })}
-                    className="w-24 px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/90 dark:bg-neutral-800 text-xs disabled:opacity-70"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => handleRunPhotoAI(row.id)}
-                    disabled={isAiBusy}
-                    className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold flex items-center gap-1"
-                  >
-                    {isAiBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                    <span>AI</span>
-                  </button>
-                  <button
-                    onClick={() =>
-                      isListening && voiceTargetRowId === row.id
-                        ? stopVoiceCapture()
-                        : startVoiceCapture(row.id)
-                    }
-                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${
-                      isListening && voiceTargetRowId === row.id
-                        ? 'bg-red-600 text-white'
-                        : 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                    }`}
-                  >
-                    <Mic className="w-3 h-3" />
-                    <span>Voice</span>
-                  </button>
-                  <button
-                    onClick={() => removeRow(row.id)}
-                    className="p-1.5 text-neutral-400 hover:text-red-600"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Category</label>
-                  <select
-                    disabled={snagDisabled}
-                    value={row.category}
-                    onChange={(e) => updateRow(row.id, { category: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                  >
-                    {[...new Set([...CATEGORIES, row.category].filter(Boolean))].map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Equipment / Asset</label>
-                  <input
-                    type="text"
-                    disabled={snagDisabled}
-                    value={row.equipmentName}
-                    onChange={(e) => updateRow(row.id, { equipmentName: e.target.value })}
-                    placeholder="Equipment"
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Snag Description</label>
-                <textarea
-                  rows={2}
-                  disabled={snagDisabled}
-                  value={row.description}
-                  onChange={(e) => updateRow(row.id, { description: e.target.value })}
-                  placeholder="Snag description..."
-                  className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                <div>
-                  <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Priority</label>
-                  <select
-                    disabled={snagDisabled}
-                    value={row.priority}
-                    onChange={(e) => updateRow(row.id, { priority: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                  >
-                    {PRIORITIES.map((p) => (
-                      <option key={p} value={p}>{p}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Qty</label>
-                  <input
-                    type="number"
-                    min={1}
-                    disabled={snagDisabled}
-                    value={row.qty}
-                    onChange={(e) => updateRow(row.id, { qty: Number(e.target.value) || 1 })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Rate (AED)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={snagDisabled}
-                    value={row.unitRate}
-                    onChange={(e) => updateRow(row.id, { unitRate: Number(e.target.value) || 0 })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <input
-                  type="text"
-                  disabled={snagDisabled}
-                  value={row.floor}
-                  onChange={(e) => updateRow(row.id, { floor: e.target.value })}
-                  placeholder="Floor"
-                  className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                />
-                <input
-                  type="text"
-                  disabled={snagDisabled}
-                  value={row.flatArea}
-                  onChange={(e) => updateRow(row.id, { flatArea: e.target.value })}
-                  placeholder="Flat / Common Area"
-                  className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
-                />
-              </div>
-
-              {/* Handover / Closure Fields */}
-              <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 space-y-2">
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <label className="block text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">Status (O)</label>
-                    <select
-                      value={row.status}
-                      onChange={(e) => {
-                        const nextStatus = e.target.value;
-                        updateRow(row.id, {
-                          status: nextStatus,
-                          closureDate:
-                            nextStatus === 'Closed' && !row.closureDate
-                              ? new Date().toLocaleDateString('en-GB')
-                              : row.closureDate,
-                        });
-                      }}
-                      className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs font-semibold"
-                    >
-                      {STATUSES.map((s) => (
-                        <option key={s} value={s}>{s}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">Responsible (P)</label>
-                    <input
-                      type="text"
-                      list="ht-supervisors-list"
-                      value={row.responsibleParty}
-                      onChange={(e) => updateRow(row.id, { responsibleParty: e.target.value })}
-                      placeholder="Coordinator / Tech"
-                      className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <label className="cursor-pointer p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-600 bg-white/80 dark:bg-neutral-800">
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{row.beforePhoto ? 'Before Photo ✓' : 'Before Photo (N)'}</span>
-                    {!snagDisabled && (
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handlePhotoUpload(row.id, 'beforePhoto', e.target.files?.[0])}
-                      />
-                    )}
-                  </label>
-                  <label className="cursor-pointer p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800">
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{row.closurePhoto ? 'After Photo ✓' : 'Closure Photo (S)'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])}
-                    />
-                  </label>
-                </div>
-
-                <textarea
-                  rows={2}
-                  value={row.remarks}
-                  onChange={(e) => updateRow(row.id, { remarks: e.target.value })}
-                  placeholder="Coordinator / Manager remarks (T)..."
-                  className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs"
-                />
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Desktop Snag Table */}
-      <div className="hidden md:block bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
-        <table className="w-full text-left border-collapse min-w-[1400px]">
-          <thead>
-            <tr className="bg-amber-400/90 text-neutral-900 text-[11px] font-bold uppercase">
-              <th className="p-2 border-r border-amber-500/40 w-10 text-center">S.N</th>
-              <th className="p-2 border-r border-amber-500/40 w-24">Date</th>
-              <th className="p-2 border-r border-amber-500/40 w-36">Category</th>
-              <th className="p-2 border-r border-amber-500/40 w-36">Equipment / Asset</th>
-              <th className="p-2 border-r border-amber-500/40 w-56">Snag Description</th>
-              <th className="p-2 border-r border-amber-500/40 w-14">Qty</th>
-              <th className="p-2 border-r border-amber-500/40 w-20">Priority</th>
-              <th className="p-2 border-r border-amber-500/40 w-20">Rate (AED)</th>
-              <th className="p-2 border-r border-amber-500/40 w-28">Floor / Flat</th>
-              <th className="p-2 border-r border-amber-500/40 w-32">Before Photo (N)</th>
-              <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-28">
-                Status (O)
-              </th>
-              <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-36">
-                Responsible (P)
-              </th>
-              <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-28">
-                Target / Closure (Q-R)
-              </th>
-              <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-36">
-                Closure Photo / JCR (S)
-              </th>
-              <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-48">
-                Remarks (T)
-              </th>
-              <th className="p-2 bg-neutral-800 text-white w-20 text-center">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="text-xs divide-y divide-neutral-200 dark:divide-neutral-800">
-            {rows.map((row, idx) => {
-              const isOddSn = (idx + 1) % 2 === 1;
-              const snagDisabled = mode === 'handover' && lockSnagCols;
-              const isAiBusy = aiBusyRowId === row.id;
-
-              return (
-                <tr
-                  key={row.id}
-                  className={
-                    isOddSn
-                      ? 'bg-[#D9E1F2]/60 dark:bg-blue-950/20'
-                      : 'bg-white dark:bg-neutral-900'
-                  }
+                <datalist id="ht-supervisors-list">
+                  <option value="Al Bazzam Team" />
+                  {supervisors.map((s) => (
+                    <option key={s.id || s.name} value={s.name} />
+                  ))}
+                </datalist>
+                <button
+                  onClick={handleApplyBulkHandover}
+                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"
                 >
-                  <td className="p-2 text-center font-bold text-neutral-700 dark:text-neutral-300">
-                    {idx + 1}
-                  </td>
+                  Apply to All Rows
+                </button>
+              </div>
+            )}
+          </div>
 
-                  <td className="p-1.5">
-                    <input
-                      type="text"
-                      disabled={snagDisabled}
-                      value={row.snagDate}
-                      onChange={(e) => updateRow(row.id, { snagDate: e.target.value })}
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
-                    />
-                  </td>
+          {/* Summary Strip */}
+          <div className="order-3 flex flex-wrap items-center justify-between gap-3 px-1 text-xs">
 
-                  <td className="p-1.5">
-                    <select
-                      disabled={snagDisabled}
-                      value={row.category}
-                      onChange={(e) => updateRow(row.id, { category: e.target.value })}
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
-                    >
-                      {[...new Set([...CATEGORIES, row.category].filter(Boolean))].map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
 
-                  <td className="p-1.5">
-                    <input
-                      type="text"
-                      disabled={snagDisabled}
-                      value={row.equipmentName}
-                      onChange={(e) => updateRow(row.id, { equipmentName: e.target.value })}
-                      placeholder="Equipment / Asset"
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
-                    />
-                  </td>
+            <button
+              onClick={addRow}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Snag Row</span>
+            </button>
+          </div>
 
-                  <td className="p-1.5">
+          {/* Mobile Card View (Android / iOS) */}
+          <div className="order-4 md:hidden space-y-3">
+            {mobileRows.map(({ row, idx }) => {
+              const snagDisabled = mode === 'handover' && lockSnagCols;
+              return (
+                <div
+                  key={row.id}
+                  className={`rounded-xl border p-3.5 space-y-3 ${(idx + 1) % 2 === 1
+                    ? 'bg-[#D9E1F2]/40 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/40'
+                    : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
+                    }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-400/90 text-neutral-900 text-xs font-bold">
+                        S.N {idx + 1}
+                      </span>
+                      <input
+                        type="text"
+                        disabled={snagDisabled}
+                        value={row.snagDate}
+                        onChange={(e) => updateRow(row.id, { snagDate: e.target.value })}
+                        className="w-24 px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/90 dark:bg-neutral-800 text-xs disabled:opacity-70"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        onClick={() => removeRow(row.id)}
+                        className="p-1.5 text-neutral-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <CatalogAutocomplete
+                        label="Complaint Category"
+                        value={row.category}
+                        onSelect={(categoryName) => {
+                          const category = complaintCatalog.find((item) => item.name === categoryName);
+                          const keepProblem = category?.problems?.some((problem) =>
+                            normalizeCatalogName(problem.name) === normalizeCatalogName(row.equipmentName)
+                          );
+                          updateRow(row.id, {
+                            category: categoryName,
+                            ...(!keepProblem ? { equipmentName: '' } : {}),
+                          });
+                        }}
+                        options={complaintCategoryOptions(row.category)}
+                        placeholder="Type or select category..."
+                        canCreate={canAddComplaintCatalog && !snagDisabled}
+                        createLabel="Add Category"
+                        onCreate={(name) => handleCreateComplaintCategory(row.id, name)}
+                        disabled={snagDisabled}
+                      />
+                    </div>
+                    <div>
+                      <CatalogAutocomplete
+                        label="Problem / Equipment"
+                        value={row.equipmentName}
+                        onSelect={(problemName) => selectComplaintProblem(row.id, problemName)}
+                        options={complaintProblemOptions()}
+                        placeholder="Type or select problem..."
+                        canCreate={canAddComplaintCatalog && !snagDisabled}
+                        createLabel="Add Problem"
+                        onCreate={(name) => handleCreateComplaintProblem(row, name)}
+                        disabled={snagDisabled}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Snag Description</label>
                     <textarea
                       rows={2}
                       disabled={snagDisabled}
                       value={row.description}
                       onChange={(e) => updateRow(row.id, { description: e.target.value })}
                       placeholder="Snag description..."
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                      className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
                     />
-                  </td>
+                  </div>
 
-                  <td className="p-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      disabled={snagDisabled}
-                      value={row.qty}
-                      onChange={(e) => updateRow(row.id, { qty: Number(e.target.value) || 1 })}
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
-                    />
-                  </td>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Priority</label>
+                      <select
+                        disabled={snagDisabled}
+                        value={row.priority}
+                        onChange={(e) => updateRow(row.id, { priority: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
+                      >
+                        {PRIORITIES.map((p) => (
+                          <option key={p} value={p}>{p}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Qty</label>
+                      <input
+                        type="number"
+                        min={1}
+                        disabled={snagDisabled}
+                        value={row.qty}
+                        onChange={(e) => updateRow(row.id, { qty: Number(e.target.value) || 1 })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Rate (AED)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        disabled={snagDisabled}
+                        value={row.unitRate}
+                        onChange={(e) => updateRow(row.id, { unitRate: Number(e.target.value) || 0 })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
+                      />
+                    </div>
+                  </div>
 
-                  <td className="p-1.5">
-                    <select
-                      disabled={snagDisabled}
-                      value={row.priority}
-                      onChange={(e) => updateRow(row.id, { priority: e.target.value })}
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
-                    >
-                      {PRIORITIES.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-
-                  <td className="p-1.5">
-                    <input
-                      type="number"
-                      min={0}
-                      disabled={snagDisabled}
-                      value={row.unitRate}
-                      onChange={(e) => updateRow(row.id, { unitRate: Number(e.target.value) || 0 })}
-                      className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
-                    />
-                  </td>
-
-                  <td className="p-1.5 space-y-1">
+                  <div className="grid grid-cols-2 gap-2 text-xs">
                     <input
                       type="text"
                       disabled={snagDisabled}
                       value={row.floor}
                       onChange={(e) => updateRow(row.id, { floor: e.target.value })}
                       placeholder="Floor"
-                      className="w-full px-1.5 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                      className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
                     />
                     <input
                       type="text"
                       disabled={snagDisabled}
                       value={row.flatArea}
                       onChange={(e) => updateRow(row.id, { flatArea: e.target.value })}
-                      placeholder="Flat / Area"
-                      className="w-full px-1.5 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                      placeholder="Flat / Common Area"
+                      className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-70"
                     />
-                  </td>
+                  </div>
 
-                  {/* Column N: Before Photo */}
-                  <td className="p-1.5">
-                    <div className="flex flex-col items-center gap-1">
-                      {row.beforePhoto ? (
-                        <img
-                          src={row.beforePhoto}
-                          alt="Before"
-                          className="w-20 h-14 object-cover rounded border border-neutral-300"
+                  {/* Handover / Closure Fields */}
+                  <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 space-y-2">
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">Status (O)</label>
+                        <select
+                          value={row.status}
+                          onChange={(e) => {
+                            const nextStatus = e.target.value;
+                            updateRow(row.id, {
+                              status: nextStatus,
+                              closureDate:
+                                nextStatus === 'Closed' && !row.closureDate
+                                  ? new Date().toLocaleDateString('en-GB')
+                                  : row.closureDate,
+                            });
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs font-semibold"
+                        >
+                          {STATUSES.map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">Responsible (P)</label>
+                        <input
+                          type="text"
+                          list="ht-supervisors-list"
+                          value={row.responsibleParty}
+                          onChange={(e) => updateRow(row.id, { responsibleParty: e.target.value })}
+                          placeholder="Coordinator / Tech"
+                          className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs"
                         />
-                      ) : (
-                        <div className="w-20 h-10 rounded border border-dashed border-neutral-300 flex items-center justify-center text-[10px] text-neutral-400">
-                          {row.beforePhotoRef || 'No photo'}
-                        </div>
-                      )}
-                      {!snagDisabled && (
-                        <label className="cursor-pointer text-[10px] font-semibold text-blue-600 hover:underline flex items-center gap-0.5">
-                          <Camera className="w-3 h-3" />
-                          <span>Upload</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <label className="cursor-pointer p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-600 bg-white/80 dark:bg-neutral-800">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{row.beforePhoto ? 'Before Photo ✓' : 'Before Photo (N)'}</span>
+                        {!snagDisabled && (
                           <input
                             type="file"
                             accept="image/*"
                             className="hidden"
-                            onChange={(e) =>
-                              handlePhotoUpload(row.id, 'beforePhoto', e.target.files?.[0])
-                            }
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) handleRowPhotoUploadAndDetect(row.id, file);
+                            }}
                           />
-                        </label>
-                      )}
-                    </div>
-                  </td>
-
-                  {/* Column O: Status (Handover Responsible) */}
-                  <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
-                    <select
-                      value={row.status}
-                      onChange={(e) => {
-                        const nextStatus = e.target.value;
-                        updateRow(row.id, {
-                          status: nextStatus,
-                          closureDate:
-                            nextStatus === 'Closed' && !row.closureDate
-                              ? new Date().toLocaleDateString('en-GB')
-                              : row.closureDate,
-                        });
-                      }}
-                      className="w-full px-1.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px] font-semibold"
-                    >
-                      {STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-
-                  {/* Column P: Responsible Party */}
-                  <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
-                    <input
-                      type="text"
-                      list="ht-supervisors-list"
-                      value={row.responsibleParty}
-                      onChange={(e) =>
-                        updateRow(row.id, { responsibleParty: e.target.value })
-                      }
-                      placeholder="Coordinator / Tech"
-                      className="w-full px-1.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
-                    />
-                  </td>
-
-                  {/* Columns Q-R: Target & Closure Date */}
-                  <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10 space-y-1">
-                    <input
-                      type="text"
-                      value={row.targetDate}
-                      onChange={(e) => updateRow(row.id, { targetDate: e.target.value })}
-                      placeholder="Target DD/MM/YY"
-                      className="w-full px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
-                    />
-                    <input
-                      type="text"
-                      value={row.closureDate}
-                      onChange={(e) => updateRow(row.id, { closureDate: e.target.value })}
-                      placeholder="Closed DD/MM/YY"
-                      className="w-full px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
-                    />
-                  </td>
-
-                  {/* Column S: Closure Photo / JCR */}
-                  <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
-                    <div className="flex flex-col items-center gap-1">
-                      {row.closurePhoto ? (
-                        <img
-                          src={row.closurePhoto}
-                          alt="Closure"
-                          className="w-20 h-14 object-cover rounded border border-emerald-400"
-                        />
-                      ) : (
-                        <div className="w-20 h-10 rounded border border-dashed border-emerald-300 flex items-center justify-center text-[10px] text-emerald-700 dark:text-emerald-300">
-                          After Photo
-                        </div>
-                      )}
-                      <label className="cursor-pointer text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-0.5">
-                        <Camera className="w-3 h-3" />
-                        <span>Upload</span>
+                        )}
+                        {photoAiRowId === row.id && <span className="text-[10px] text-indigo-600">Analyzing…</span>}
+                      </label>
+                      <label className="cursor-pointer p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{row.closurePhoto ? 'After Photo ✓' : 'Closure Photo (S)'}</span>
                         <input
                           type="file"
                           accept="image/*"
                           className="hidden"
-                          onChange={(e) =>
-                            handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])
-                          }
+                          onChange={(e) => handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])}
                         />
                       </label>
-                      <input
-                        type="text"
-                        value={row.closureRef}
-                        onChange={(e) => updateRow(row.id, { closureRef: e.target.value })}
-                        placeholder="JCR Ref"
-                        className="w-full px-1 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-neutral-800 text-[10px]"
-                      />
                     </div>
-                  </td>
 
-                  {/* Column T: Remarks */}
-                  <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
                     <textarea
                       rows={2}
                       value={row.remarks}
                       onChange={(e) => updateRow(row.id, { remarks: e.target.value })}
-                      placeholder="Coordinator / Manager remarks..."
-                      className="w-full px-1.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
+                      placeholder="Coordinator / Manager remarks (T)..."
+                      className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs"
                     />
-                  </td>
-
-                  {/* Row Actions: AI Photo, AI Voice, Delete */}
-                  <td className="p-1.5 text-center">
-                    <div className="flex flex-col items-center gap-1">
-                      <button
-                        onClick={() => handleRunPhotoAI(row.id)}
-                        disabled={isAiBusy}
-                        title="AI Detect from Photo"
-                        className="w-full px-1.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold flex items-center justify-center gap-1"
-                      >
-                        {isAiBusy ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3 h-3" />
-                        )}
-                        <span>AI Photo</span>
-                      </button>
-
-                      <button
-                        onClick={() =>
-                          isListening && voiceTargetRowId === row.id
-                            ? stopVoiceCapture()
-                            : startVoiceCapture(row.id)
-                        }
-                        title="Fill this row by Voice"
-                        className={`w-full px-1.5 py-1 rounded text-[10px] font-semibold flex items-center justify-center gap-1 ${
-                          isListening && voiceTargetRowId === row.id
-                            ? 'bg-red-600 text-white'
-                            : 'bg-blue-50 hover:bg-blue-100 text-blue-700'
-                        }`}
-                      >
-                        <Mic className="w-3 h-3" />
-                        <span>Voice</span>
-                      </button>
-
-                      <button
-                        onClick={() => removeRow(row.id)}
-                        title="Remove row"
-                        className="p-1 text-neutral-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+                  </div>
+                </div>
               );
             })}
-          </tbody>
-        </table>
-      </div>
-        </>
+          </div>
+
+          {/* Desktop Snag Table */}
+          <div className="order-5 hidden md:block bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[1400px]">
+              <thead>
+                <tr className="bg-amber-400/90 text-neutral-900 text-[11px] font-bold uppercase">
+                  <th className="p-2 border-r border-amber-500/40 w-10 text-center">S.N</th>
+                  <th className="p-2 border-r border-amber-500/40 w-24">Date</th>
+                  <th className="p-2 border-r border-amber-500/40 w-36">Category</th>
+                  <th className="p-2 border-r border-amber-500/40 w-36">Problem / Equipment</th>
+                  <th className="p-2 border-r border-amber-500/40 w-56">Snag Description</th>
+                  <th className="p-2 border-r border-amber-500/40 w-14">Qty</th>
+                  <th className="p-2 border-r border-amber-500/40 w-20">Priority</th>
+                  <th className="p-2 border-r border-amber-500/40 w-20">Rate (AED)</th>
+                  <th className="p-2 border-r border-amber-500/40 w-28">Floor / Flat</th>
+                  <th className="p-2 border-r border-amber-500/40 w-32">Before Photo (N)</th>
+                  <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-28">
+                    Status (O)
+                  </th>
+                  <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-36">
+                    Responsible (P)
+                  </th>
+                  <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-28">
+                    Target / Closure (Q-R)
+                  </th>
+                  <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-36">
+                    Closure Photo / JCR (S)
+                  </th>
+                  <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-48">
+                    Remarks (T)
+                  </th>
+                  <th className="p-2 bg-neutral-800 text-white w-20 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="text-xs divide-y divide-neutral-200 dark:divide-neutral-800">
+                {rows.map((row, idx) => {
+                  const isOddSn = (idx + 1) % 2 === 1;
+                  const snagDisabled = mode === 'handover' && lockSnagCols;
+
+                  return (
+                    <tr
+                      key={row.id}
+                      className={
+                        isOddSn
+                          ? 'bg-[#D9E1F2]/60 dark:bg-blue-950/20'
+                          : 'bg-white dark:bg-neutral-900'
+                      }
+                    >
+                      <td className="p-2 text-center font-bold text-neutral-700 dark:text-neutral-300">
+                        {idx + 1}
+                      </td>
+
+                      <td className="p-1.5">
+                        <input
+                          type="text"
+                          disabled={snagDisabled}
+                          value={row.snagDate}
+                          onChange={(e) => updateRow(row.id, { snagDate: e.target.value })}
+                          className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        />
+                      </td>
+
+                      <td className="p-1.5">
+                        <CatalogAutocomplete
+                          label=""
+                          disabled={snagDisabled}
+                          value={row.category}
+                          onSelect={(categoryName) => {
+                            const category = complaintCatalog.find((item) => item.name === categoryName);
+                            const keepProblem = category?.problems?.some((problem) =>
+                              normalizeCatalogName(problem.name) === normalizeCatalogName(row.equipmentName)
+                            );
+                            updateRow(row.id, {
+                              category: categoryName,
+                              ...(!keepProblem ? { equipmentName: '' } : {}),
+                            });
+                          }}
+                          options={complaintCategoryOptions(row.category)}
+                          placeholder="Type or select category..."
+                          compact
+                          canCreate={canAddComplaintCatalog && !snagDisabled}
+                          createLabel="Add Category"
+                          onCreate={(name) => handleCreateComplaintCategory(row.id, name)}
+                        />
+                      </td>
+
+                      <td className="p-1.5">
+                        <CatalogAutocomplete
+                          label=""
+                          disabled={snagDisabled}
+                          value={row.equipmentName}
+                          onSelect={(problemName) => selectComplaintProblem(row.id, problemName)}
+                          options={complaintProblemOptions()}
+                          placeholder="Type or select problem..."
+                          compact
+                          canCreate={canAddComplaintCatalog && !snagDisabled}
+                          createLabel="Add Problem"
+                          onCreate={(name) => handleCreateComplaintProblem(row, name)}
+                        />
+                      </td>
+
+                      <td className="p-1.5">
+                        <textarea
+                          rows={2}
+                          disabled={snagDisabled}
+                          value={row.description}
+                          onChange={(e) => updateRow(row.id, { description: e.target.value })}
+                          placeholder="Snag description..."
+                          className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        />
+                      </td>
+
+                      <td className="p-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          disabled={snagDisabled}
+                          value={row.qty}
+                          onChange={(e) => updateRow(row.id, { qty: Number(e.target.value) || 1 })}
+                          className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        />
+                      </td>
+
+                      <td className="p-1.5">
+                        <select
+                          disabled={snagDisabled}
+                          value={row.priority}
+                          onChange={(e) => updateRow(row.id, { priority: e.target.value })}
+                          className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        >
+                          {PRIORITIES.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td className="p-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={snagDisabled}
+                          value={row.unitRate}
+                          onChange={(e) => updateRow(row.id, { unitRate: Number(e.target.value) || 0 })}
+                          className="w-full px-1.5 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        />
+                      </td>
+
+                      <td className="p-1.5 space-y-1">
+                        <input
+                          type="text"
+                          disabled={snagDisabled}
+                          value={row.floor}
+                          onChange={(e) => updateRow(row.id, { floor: e.target.value })}
+                          placeholder="Floor"
+                          className="w-full px-1.5 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          disabled={snagDisabled}
+                          value={row.flatArea}
+                          onChange={(e) => updateRow(row.id, { flatArea: e.target.value })}
+                          placeholder="Flat / Area"
+                          className="w-full px-1.5 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 bg-white/80 dark:bg-neutral-800 disabled:opacity-70 text-[11px]"
+                        />
+                      </td>
+
+                      {/* Column N: Before Photo */}
+                      <td className="p-1.5">
+                        <div className="flex flex-col items-center gap-1">
+                          {row.beforePhoto ? (
+                            <img
+                              src={row.beforePhoto}
+                              alt="Before"
+                              className="w-20 h-14 object-cover rounded border border-neutral-300"
+                            />
+                          ) : (
+                            <div className="w-20 h-10 rounded border border-dashed border-neutral-300 flex items-center justify-center text-[10px] text-neutral-400">
+                              {row.beforePhotoRef || 'No photo'}
+                            </div>
+                          )}
+                          {!snagDisabled && (
+                            <label className="cursor-pointer text-[10px] font-semibold text-blue-600 hover:underline flex items-center gap-0.5">
+                              <Camera className="w-3 h-3" />
+                              <span>Upload</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handleRowPhotoUploadAndDetect(row.id, file);
+                                }}
+                              />
+                            </label>
+                          )}
+                          {photoAiRowId === row.id && <span className="text-[10px] text-indigo-600">Analyzing…</span>}
+                        </div>
+                      </td>
+
+                      {/* Column O: Status (Handover Responsible) */}
+                      <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
+                        <select
+                          value={row.status}
+                          onChange={(e) => {
+                            const nextStatus = e.target.value;
+                            updateRow(row.id, {
+                              status: nextStatus,
+                              closureDate:
+                                nextStatus === 'Closed' && !row.closureDate
+                                  ? new Date().toLocaleDateString('en-GB')
+                                  : row.closureDate,
+                            });
+                          }}
+                          className="w-full px-1.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px] font-semibold"
+                        >
+                          {STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      {/* Column P: Responsible Party */}
+                      <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
+                        <input
+                          type="text"
+                          list="ht-supervisors-list"
+                          value={row.responsibleParty}
+                          onChange={(e) =>
+                            updateRow(row.id, { responsibleParty: e.target.value })
+                          }
+                          placeholder="Coordinator / Tech"
+                          className="w-full px-1.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
+                        />
+                      </td>
+
+                      {/* Columns Q-R: Target & Closure Date */}
+                      <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10 space-y-1">
+                        <input
+                          type="text"
+                          value={row.targetDate}
+                          onChange={(e) => updateRow(row.id, { targetDate: e.target.value })}
+                          placeholder="Target DD/MM/YY"
+                          className="w-full px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={row.closureDate}
+                          onChange={(e) => updateRow(row.id, { closureDate: e.target.value })}
+                          placeholder="Closed DD/MM/YY"
+                          className="w-full px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
+                        />
+                      </td>
+
+                      {/* Column S: Closure Photo / JCR */}
+                      <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
+                        <div className="flex flex-col items-center gap-1">
+                          {row.closurePhoto ? (
+                            <img
+                              src={row.closurePhoto}
+                              alt="Closure"
+                              className="w-20 h-14 object-cover rounded border border-emerald-400"
+                            />
+                          ) : (
+                            <div className="w-20 h-10 rounded border border-dashed border-emerald-300 flex items-center justify-center text-[10px] text-emerald-700 dark:text-emerald-300">
+                              After Photo
+                            </div>
+                          )}
+                          <label className="cursor-pointer text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-0.5">
+                            <Camera className="w-3 h-3" />
+                            <span>Upload</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])
+                              }
+                            />
+                          </label>
+                          <input
+                            type="text"
+                            value={row.closureRef}
+                            onChange={(e) => updateRow(row.id, { closureRef: e.target.value })}
+                            placeholder="JCR Ref"
+                            className="w-full px-1 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-neutral-800 text-[10px]"
+                          />
+                        </div>
+                      </td>
+
+                      {/* Column T: Remarks */}
+                      <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
+                        <textarea
+                          rows={2}
+                          value={row.remarks}
+                          onChange={(e) => updateRow(row.id, { remarks: e.target.value })}
+                          placeholder="Coordinator / Manager remarks..."
+                          className="w-full px-1.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-[11px]"
+                        />
+                      </td>
+
+                      {/* Row Actions: Delete */}
+                      <td className="p-1.5 text-center">
+                        <div className="flex flex-col items-center gap-1">
+                          <button
+                            onClick={() => removeRow(row.id)}
+                            title="Remove row"
+                            className="p-1 text-neutral-400 hover:text-red-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </div>
   );

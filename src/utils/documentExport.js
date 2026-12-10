@@ -1,5 +1,6 @@
 import * as XLSXNamespace from 'xlsx-js-style';
 import ExcelJSNamespace from 'exceljs';
+import { showAppToast } from './showAppToast';
 
 const XLSX = XLSXNamespace?.utils
   ? XLSXNamespace
@@ -20,7 +21,7 @@ const ExcelJS = ExcelJSNamespace?.Workbook
  */
 export const exportFacilityJobsToExcel = (jobsList = [], mode = 'filtered') => {
   if (!jobsList || jobsList.length === 0) {
-    alert('No work orders available to export.');
+    showAppToast('No work orders available to export.');
     return;
   }
 
@@ -93,7 +94,7 @@ export const exportFacilityJobsToExcel = (jobsList = [], mode = 'filtered') => {
  */
 export const exportFacilityJobsToWord = (jobsList = [], mode = 'filtered') => {
   if (!jobsList || jobsList.length === 0) {
-    alert('No work orders available to export.');
+    showAppToast('No work orders available to export.');
     return;
   }
 
@@ -344,7 +345,7 @@ export const exportFacilityJobsToWord = (jobsList = [], mode = 'filtered') => {
  */
 export const exportFacilityJobsToPdf = (jobsList = [], mode = 'filtered') => {
   if (!jobsList || jobsList.length === 0) {
-    alert('No work orders available to export.');
+    showAppToast('No work orders available to export.');
     return;
   }
 
@@ -359,7 +360,7 @@ export const exportFacilityJobsToPdf = (jobsList = [], mode = 'filtered') => {
   const printWindow = window.open('', '_blank', 'width=1100,height=850');
 
   if (!printWindow) {
-    alert('Popup blocked. Please allow popups to view and save printable PDF.');
+    showAppToast('Popup blocked. Please allow popups to view and save printable PDF.');
     return;
   }
 

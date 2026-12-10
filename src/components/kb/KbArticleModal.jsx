@@ -84,7 +84,7 @@ export default function KbArticleModal({
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto space-y-6 leading-relaxed text-sm">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 sm:space-y-6 leading-relaxed text-sm">
           <div>
             <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight mb-2">
               {article.title}

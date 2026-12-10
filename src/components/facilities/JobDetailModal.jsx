@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { showAppToast } from '../../utils/showAppToast';
 import {
   X,
   Clock,
@@ -20,7 +21,6 @@ import {
   Eye,
   Check,
   FileCheck,
-  Award,
   ChevronRight,
   CornerDownRight,
   Sparkles,
@@ -61,7 +61,12 @@ export default function JobDetailModal({
   const [newMaterial, setNewMaterial] = useState('');
   const [approvalRemarks, setApprovalRemarks] = useState('');
   const [showSignaturePad, setShowSignaturePad] = useState(false);
-  const [clientSignName, setClientSignName] = useState(job.clientName || '');
+  const [signatureMode, setSignatureMode] = useState('draw'); // 'draw' | 'upload'
+  const [clientSignName, setClientSignName] = useState(job?.clientName || '');
+  const [uploadedSignData, setUploadedSignData] = useState('');
+  const [hasDrawnSignature, setHasDrawnSignature] = useState(false);
+  const [isDrawingSignature, setIsDrawingSignature] = useState(false);
+  const signatureCanvasRef = useRef(null);
   const [showPhotoUpload, setShowPhotoUpload] = useState(false);
   const [photoType, setPhotoType] = useState('Before');
   const [photoUrlInput, setPhotoUrlInput] = useState('');
@@ -83,6 +88,7 @@ export default function JobDetailModal({
   );
   const [assignTechSearch, setAssignTechSearch] = useState('');
   const [notifyAssignedViaTelegram, setNotifyAssignedViaTelegram] = useState(true);
+  const [reportPreviewHtml, setReportPreviewHtml] = useState(null);
 
   if (!job) return null;
 
@@ -95,7 +101,30 @@ export default function JobDetailModal({
     color: 'slate',
   };
 
-  const [reportPreviewHtml, setReportPreviewHtml] = useState(null);
+  const managementReviewStatuses = ['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'];
+  const workflowStep = job.status === 'UNDER_REVIEW' ? 1
+    : job.status === 'ENGINEER_VERIFICATION' ? 2
+      : managementReviewStatuses.includes(job.status) ? 3
+        : ['CLOSED', 'COMPLETED', 'HANDOVER_COMPLETED'].includes(job.status) ? 3 : 0;
+  const workflowComplete = ['CLOSED', 'COMPLETED', 'HANDOVER_COMPLETED'].includes(job.status);
+  const reviewOwner = ['UNDER_REVIEW', 'ENGINEER_VERIFICATION', 'CANCELLATION_INSPECTION'].includes(job.status)
+    ? 'Site Engineer / Supervisor'
+    : ['COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK', 'CANCELLATION_REVIEW'].includes(job.status)
+      ? 'Manager / Job Coordinator'
+      : null;
+  const canAssignEngineer = hasFacilityPermission(activeRole, 'ASSIGN_ENGINEER');
+  const canAssignCoworkers = hasFacilityPermission(activeRole, 'ASSIGN_COWORKER');
+  const canTechnicianRunWork = ['COWORKER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole);
+  const canPlaceOnHold = ['COWORKER', 'ENGINEER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole);
+  const canSubmitForVerification = canTechnicianRunWork && job.status === 'WORK_IN_PROGRESS';
+  const canStartEngineerReview = ['ENGINEER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole) && job.status === 'UNDER_REVIEW';
+  const canVerifyWork = ['ENGINEER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole) && job.status === 'ENGINEER_VERIFICATION';
+  const canCompleteReview = ['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole) &&
+    managementReviewStatuses.includes(job.status);
+  const canQuickComplete = canSubmitForVerification || canStartEngineerReview || canVerifyWork || canCompleteReview;
+  const canRequestCancellation = ['COWORKER', 'ENGINEER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole) &&
+    ['WORK_IN_PROGRESS', 'ON_HOLD', 'CANCELLATION_INSPECTION'].includes(job.status);
+  const canFinalizeCancellation = ['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole) && job.status === 'CANCELLATION_REVIEW';
 
   const handlePrint = () => {
     const html = generateJobPrintHtml(job);
@@ -135,6 +164,30 @@ export default function JobDetailModal({
 
   // Status transition helper
   const handleTransition = (newStatus, noteMsg, auditRecord = null) => {
+    const transitionRoles = {
+      TRAVEL_STARTED: ['COWORKER', 'ADMIN', 'GROUP_CREATOR'],
+      ARRIVED: ['COWORKER', 'ADMIN', 'GROUP_CREATOR'],
+      WORK_IN_PROGRESS: ['COWORKER', 'ENGINEER', 'COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'],
+      ENGINEER_VERIFICATION: ['ENGINEER', 'ADMIN', 'GROUP_CREATOR'],
+      UNDER_REVIEW: ['COWORKER', 'ADMIN', 'GROUP_CREATOR'],
+      COORDINATOR_REVIEW: ['ENGINEER', 'ADMIN', 'GROUP_CREATOR'],
+      MANAGER_APPROVAL: ['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'],
+      FINAL_CROSS_CHECK: ['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'],
+      CLOSED: ['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'],
+      CANCELLED: ['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'],
+      CANCELLATION_INSPECTION: ['COWORKER', 'ENGINEER', 'ADMIN', 'GROUP_CREATOR'],
+      CANCELLATION_REVIEW: ['ENGINEER', 'ADMIN', 'GROUP_CREATOR'],
+      ON_HOLD: ['COWORKER', 'ENGINEER', 'ADMIN', 'GROUP_CREATOR'],
+    };
+    if (transitionRoles[newStatus] && !transitionRoles[newStatus].includes(activeRole)) {
+      showAppToast(`Your ${FACILITY_ROLES[activeRole]?.name || activeRole} role cannot move this job to ${newStatus.replaceAll('_', ' ').toLowerCase()}.`, 'warning');
+      return false;
+    }
+    if (['ENGINEER_VERIFICATION', 'UNDER_REVIEW'].includes(newStatus) && (!(job.beforePhotos || []).length || !(job.afterPhotos || []).length)) {
+      showAppToast('Add at least one before photo and one after photo before submitting the job for supervisor verification.', 'warning');
+      setActiveTab('photos');
+      return false;
+    }
     const now = new Date().toISOString();
     const roleMeta = FACILITY_ROLES[activeRole] || FACILITY_ROLES.ADMIN;
 
@@ -164,6 +217,7 @@ export default function JobDetailModal({
     }
 
     onUpdateJob(updatedJob);
+    return true;
   };
 
   const handleAddNote = (e) => {
@@ -283,12 +337,94 @@ export default function JobDetailModal({
     });
   };
 
+  const getCanvasPoint = (e) => {
+    const canvas = signatureCanvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handleCanvasPointerDown = (e) => {
+    const canvas = signatureCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const { x, y } = getCanvasPoint(e);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0f172a';
+    setIsDrawingSignature(true);
+    setHasDrawnSignature(true);
+  };
+
+  const handleCanvasPointerMove = (e) => {
+    if (!isDrawingSignature) return;
+    const canvas = signatureCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const { x, y } = getCanvasPoint(e);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  };
+
+  const handleCanvasPointerUp = () => {
+    setIsDrawingSignature(false);
+  };
+
+  const clearSignatureCanvas = () => {
+    const canvas = signatureCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    setHasDrawnSignature(false);
+  };
+
+  const handleSignatureFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        setUploadedSignData(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleConfirmSignature = () => {
+    let finalSignData = '';
+    if (signatureMode === 'upload') {
+      if (!uploadedSignData) {
+        showAppToast('Please upload a signature image first.', 'warning');
+        return;
+      }
+      finalSignData = uploadedSignData;
+    } else {
+      if (!hasDrawnSignature || !signatureCanvasRef.current) {
+        showAppToast('Please draw your signature on the pad first.', 'warning');
+        return;
+      }
+      finalSignData = signatureCanvasRef.current.toDataURL('image/png');
+    }
+
     const updated = {
       ...job,
       signature: {
         clientName: clientSignName || job.clientName || 'Valued Resident',
-        signatureData: 'VERIFIED_DIGITAL_HANDOVER',
+        signatureData: finalSignData,
+        signMode: signatureMode,
         timestamp: new Date().toISOString(),
         remarks: 'Client accepted site execution and quality verification.',
       },
@@ -296,13 +432,25 @@ export default function JobDetailModal({
     };
     onUpdateJob(updated);
     setShowSignaturePad(false);
+    setUploadedSignData('');
+    setHasDrawnSignature(false);
+    showAppToast('E-Signature saved to work order.', 'success');
   };
 
   const handleSaveTeamAssignment = () => {
     const now = new Date().toISOString();
     const roleMeta = FACILITY_ROLES[activeRole] || FACILITY_ROLES.ADMIN;
-    const selectedSup = supervisors.find((s) => String(s.id) === String(assignEngineerId));
-    const selectedTechs = coworkers.filter((cw) => assignTechIds.includes(String(cw.id)));
+    const selectedSup = canAssignEngineer
+      ? supervisors.find((s) => String(s.id) === String(assignEngineerId))
+      : supervisors.find((s) => String(s.id) === String(job.engineerId));
+    const selectedTechs = canAssignCoworkers
+      ? coworkers.filter((cw) => assignTechIds.includes(String(cw.id)))
+      : (job.assignedCoworkers || []);
+
+    if (!canAssignEngineer && !canAssignCoworkers) {
+      showAppToast('Your role cannot assign job staff.', 'warning');
+      return;
+    }
 
     const nextStatus =
       job.status === 'NEW' || job.status === 'ASSIGNED_TO_ENGINEER'
@@ -318,11 +466,11 @@ export default function JobDetailModal({
 
     const updated = {
       ...job,
-      engineerId: selectedSup?.id || assignEngineerId || job.engineerId || null,
-      engineerUserId: selectedSup?.userId || job.engineerUserId || null,
-      engineerUsername: selectedSup?.username || job.engineerUsername || '',
-      engineerName: selectedSup?.name || job.engineerName || '',
-      engineerPhone: selectedSup?.phone || job.engineerPhone || '',
+      engineerId: canAssignEngineer ? (selectedSup?.id || assignEngineerId || null) : (job.engineerId || null),
+      engineerUserId: canAssignEngineer ? (selectedSup?.userId || null) : (job.engineerUserId || null),
+      engineerUsername: canAssignEngineer ? (selectedSup?.username || '') : (job.engineerUsername || ''),
+      engineerName: canAssignEngineer ? (selectedSup?.name || '') : (job.engineerName || ''),
+      engineerPhone: canAssignEngineer ? (selectedSup?.phone || '') : (job.engineerPhone || ''),
       assignedCoworkers: selectedTechs,
       dear: selectedTechs.map((c) => c.name).join('  ') || selectedSup?.name || 'Unassigned',
       status: nextStatus,
@@ -351,9 +499,11 @@ export default function JobDetailModal({
 
   // Quick Status Transition Actions from View Details Header
   const handleQuickStart = () => {
-    if (job.status === 'TRAVEL_STARTED') {
+    if (job.status === 'SCHEDULED') {
+      handleTransition('TRAVEL_STARTED', 'Technician departed for site location');
+    } else if (job.status === 'TRAVEL_STARTED') {
       handleTransition('ARRIVED', 'Technician arrived at site location');
-    } else {
+    } else if (job.status === 'ARRIVED') {
       handleTransition('WORK_IN_PROGRESS', 'Work order execution started on site');
     }
   };
@@ -366,20 +516,19 @@ export default function JobDetailModal({
     setShowHoldModal(true);
   };
 
-  const handleQuickUnderReview = () => {
-    const note = approvalRemarks.trim() || 'Work order placed Under Review for technical and administrative assessment';
-    handleTransition('UNDER_REVIEW', note);
-    setApprovalRemarks('');
-  };
-
   const handleQuickComplete = () => {
     // Enforce completion criteria
-    if (activeRole === 'COWORKER') {
+    if (['COWORKER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole) && job.status === 'WORK_IN_PROGRESS') {
       handleTransition(
-        'ENGINEER_VERIFICATION',
+        'UNDER_REVIEW',
         'Technician completed site work and submitted for Supervisor Inspection'
       );
-    } else if (activeRole === 'ENGINEER') {
+    } else if (canStartEngineerReview) {
+      handleTransition(
+        'ENGINEER_VERIFICATION',
+        'Site engineer / supervisor started reviewing the technician submission and before / after photos'
+      );
+    } else if (canVerifyWork) {
       const audit = {
         stage: 'ENGINEER_VERIFICATION',
         status: 'APPROVED',
@@ -394,31 +543,16 @@ export default function JobDetailModal({
         audit
       );
       setApprovalRemarks('');
-    } else if (activeRole === 'COORDINATOR') {
+    } else if (canCompleteReview) {
       const audit = {
         stage: 'COORDINATOR_REVIEW',
         status: 'APPROVED',
         actionBy: FACILITY_ROLES[activeRole]?.name,
-        actionByRole: 'Job Coordinator',
-        remarks: approvalRemarks || 'Compliance, customer receipt, and schedule verified.',
+        actionByRole: activeRole === 'MANAGER' ? 'Operations Manager' : 'Job Coordinator',
+        remarks: approvalRemarks || 'Final review complete; work order closed.',
         timestamp: new Date().toISOString(),
       };
-      handleTransition(
-        'MANAGER_APPROVAL',
-        'Coordinator approved compliance; forwarded for Operations Manager Sign-off',
-        audit
-      );
-      setApprovalRemarks('');
-    } else if (activeRole === 'MANAGER' || activeRole === 'ADMIN') {
-      const audit = {
-        stage: 'FINAL_CROSS_CHECK',
-        status: 'APPROVED',
-        actionBy: FACILITY_ROLES[activeRole]?.name,
-        actionByRole: activeRole === 'MANAGER' ? 'Operations Manager' : 'Super Admin',
-        remarks: approvalRemarks || 'Management verified quality handover and sealed work order.',
-        timestamp: new Date().toISOString(),
-      };
-      handleTransition('CLOSED', 'Final cross-check verified. Job completed and closed successfully.', audit);
+      handleTransition('CLOSED', 'Manager / Job Coordinator completed the final review and closed the job.', audit);
       setApprovalRemarks('');
     }
   };
@@ -442,7 +576,7 @@ export default function JobDetailModal({
         audit
       );
       setApprovalRemarks('');
-    } else if (activeRole === 'COORDINATOR' || activeRole === 'MANAGER' || activeRole === 'ADMIN') {
+    } else if ((activeRole === 'COORDINATOR' || activeRole === 'MANAGER' || activeRole === 'ADMIN') && job.status === 'CANCELLATION_REVIEW') {
       const audit = {
         stage: 'CANCELLATION_APPROVAL',
         status: 'CANCELLED',
@@ -524,14 +658,24 @@ export default function JobDetailModal({
               <span className="hidden sm:inline">Delete</span>
             </button>
           )}
-          <button
-            onClick={handlePrint}
-            className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-xs font-semibold flex items-center gap-1.5 transition-colors"
-            title="Print official Job Closing Report"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Print Report</span>
-          </button>
+          {isTerminal && (
+            <button
+              onClick={handlePrint}
+              className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              title={
+                String(job.status || '').toUpperCase() === 'CANCELLED'
+                  ? 'Print official Job Cancellation Report'
+                  : 'Print official Job Closing Report'
+              }
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {String(job.status || '').toUpperCase() === 'CANCELLED'
+                  ? 'Print Cancellation Report'
+                  : 'Print Closing Report'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -585,7 +729,7 @@ export default function JobDetailModal({
 
           <div className="flex items-center gap-1.5 flex-wrap">
             {/* 1. Start */}
-            <button
+            {canTechnicianRunWork && ['SCHEDULED', 'TRAVEL_STARTED', 'ARRIVED'].includes(job.status) && <button
               type="button"
               onClick={handleQuickStart}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${['TRAVEL_STARTED', 'ARRIVED'].includes(job.status)
@@ -596,10 +740,10 @@ export default function JobDetailModal({
             >
               <PlayCircle className="w-3.5 h-3.5" />
               <span>Start</span>
-            </button>
+            </button>}
 
             {/* 2. In Progress */}
-            <button
+            {canTechnicianRunWork && ['SCHEDULED', 'ARRIVED', 'WORK_IN_PROGRESS'].includes(job.status) && <button
               type="button"
               onClick={handleQuickInProgress}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${job.status === 'WORK_IN_PROGRESS'
@@ -610,10 +754,10 @@ export default function JobDetailModal({
             >
               <Clock className="w-3.5 h-3.5" />
               <span>In Progress</span>
-            </button>
+            </button>}
 
             {/* 3. Hold */}
-            <button
+            {canPlaceOnHold && ['WORK_IN_PROGRESS', 'ON_HOLD', 'SCHEDULED', 'ARRIVED'].includes(job.status) && <button
               type="button"
               onClick={handleQuickHold}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${['ON_HOLD', 'NEED_MATERIALS', 'NEED_QUOTATION'].includes(job.status)
@@ -624,24 +768,10 @@ export default function JobDetailModal({
             >
               <PauseCircle className="w-3.5 h-3.5" />
               <span>Hold</span>
-            </button>
+            </button>}
 
-            {/* 4. Under Review */}
-            <button
-              type="button"
-              onClick={handleQuickUnderReview}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${job.status === 'UNDER_REVIEW'
-                ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-500/30'
-                : 'bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-700'
-                }`}
-              title="Place work order under technical & administrative review"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Under Review</span>
-            </button>
-
-            {/* 5. Complete */}
-            <button
+            {/* 4. Complete */}
+            {canQuickComplete && <button
               type="button"
               onClick={handleQuickComplete}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${['CLOSED', 'COMPLETED', 'WORK_COMPLETED', 'FINAL_CROSS_CHECK'].includes(job.status)
@@ -651,11 +781,11 @@ export default function JobDetailModal({
               title="Complete work order (follows multi-tier verification & sign-off criteria)"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Complete</span>
-            </button>
+              <span>{canSubmitForVerification ? 'Technician Sent' : canStartEngineerReview ? 'Start Site Review' : canVerifyWork ? 'Verify & Forward' : 'Review & Close'}</span>
+            </button>}
 
-            {/* 6. Cancelled */}
-            <button
+            {/* 5. Cancelled */}
+            {(canRequestCancellation || canFinalizeCancellation) && <button
               type="button"
               onClick={handleQuickCancel}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${['CANCELLED', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(job.status)
@@ -666,17 +796,93 @@ export default function JobDetailModal({
             >
               <Ban className="w-3.5 h-3.5" />
               <span>Cancelled</span>
-            </button>
+            </button>}
           </div>
         </div>
       )}
 
+      {/* Role-based workflow route, kept visible on mobile so the current review owner is clear. */}
+      <section className="px-3 sm:px-6 py-3 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shrink-0 space-y-2.5" aria-label="Work order workflow">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-[11px] font-bold uppercase tracking-wider font-mono text-neutral-500 dark:text-neutral-400">Work Order Route</h3>
+          <p className="text-[11px] text-right text-neutral-600 dark:text-neutral-300">
+            {reviewOwner ? <><span className="font-semibold">Review owner:</span> {reviewOwner}</> : `Current status: ${currentStatusObj.label}`}
+          </p>
+        </div>
+        <div className="overflow-x-auto pb-1">
+          <ol className="flex min-w-max gap-2" aria-label="Work order dispatch route">
+            {[
+              '1. Manager / Job Coordinator',
+              '2. Site Engineer / Supervisor',
+              '3. Technician',
+            ].map((label, index) => {
+              const step = index + 1;
+              const routeStep = ['NEW', ...managementReviewStatuses].includes(job.status)
+                ? 1
+                : ['ASSIGNED_TO_ENGINEER', 'ENGINEER_ACCEPTED', 'ENGINEER_VERIFICATION'].includes(job.status)
+                  ? 2
+                  : 3;
+              const complete = workflowComplete || step < routeStep;
+              const current = !workflowComplete && step === routeStep;
+              return (
+                <li key={label} aria-current={current ? 'step' : undefined}
+                  className={`flex items-center gap-2 min-w-[165px] px-2.5 py-2 rounded-lg border text-[10px] font-semibold ${current
+                    ? 'border-blue-500 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                    : complete
+                      ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                      : 'border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-500'
+                    }`}>
+                  <span className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[10px] ${current ? 'bg-blue-600 text-white' : complete ? 'bg-emerald-600 text-white' : 'bg-neutral-200 dark:bg-neutral-800'}`}>
+                    {complete ? '✓' : step}
+                  </span>
+                  <span className="whitespace-nowrap">{label}</span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+
+        {/* Work Completion Verification (1 -> 2 -> 3) */}
+        <div className="pt-1 border-t border-neutral-100 dark:border-neutral-800/80">
+          <h4 className="text-[10px] font-bold uppercase tracking-wider font-mono text-neutral-500 dark:text-neutral-400 mb-1.5">
+            Work Completion Verification
+          </h4>
+          <div className="overflow-x-auto pb-1">
+            <ol className="flex min-w-max gap-2" aria-label="Three-stage work completion verification">
+              {[
+                '1. Technician Sent (Work Finished)',
+                '2. Site Engineer / Supervisor Verify',
+                '3. Manager / Coordinator Review & Close',
+              ].map((label, index) => {
+                const step = index + 1;
+                const complete = workflowComplete || (workflowStep > 0 && step < workflowStep);
+                const current = !workflowComplete && step === workflowStep;
+                return (
+                  <li key={label} aria-current={current ? 'step' : undefined}
+                    className={`flex items-center gap-2 min-w-[165px] px-2.5 py-2 rounded-lg border text-[10px] font-semibold ${current
+                      ? 'border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                      : complete
+                        ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                        : 'border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-500'
+                      }`}>
+                    <span className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[10px] ${current ? 'bg-indigo-600 text-white' : complete ? 'bg-emerald-600 text-white' : 'bg-neutral-200 dark:bg-neutral-800'}`}>
+                      {complete ? '✓' : step}
+                    </span>
+                    <span className="whitespace-nowrap">{label}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        </div>
+      </section>
+
       {/* Role Action Command Banner (Dynamic by Role) */}
       {!isTerminal && (
-        <div className="px-6 py-3 bg-gradient-to-r from-blue-900/20 via-neutral-900/10 to-indigo-900/20 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-3 sm:px-6 py-3 bg-gradient-to-r from-blue-900/20 via-neutral-900/10 to-indigo-900/20 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
-              Active Console Persona:
+              Signed-in role:
             </span>
             <span className="px-2 py-0.5 rounded bg-blue-600 text-white font-mono text-[11px] font-bold">
               {FACILITY_ROLES[activeRole]?.name || activeRole}
@@ -689,13 +895,13 @@ export default function JobDetailModal({
           {/* Action buttons mapped to active role permissions */}
           <div className="flex items-center gap-2 flex-wrap">
             {/* Optional Inspection / Review Remarks Input */}
-            {['ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(job.status) && (
+            {['UNDER_REVIEW', 'ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'CANCELLATION_INSPECTION', 'CANCELLATION_REVIEW'].includes(job.status) && (
               <input
                 type="text"
                 placeholder="Optional inspection / verification / cancellation notes..."
                 value={approvalRemarks}
                 onChange={(e) => setApprovalRemarks(e.target.value)}
-                className="px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white w-56 sm:w-64 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white w-full sm:w-64 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
             )}
 
@@ -718,7 +924,7 @@ export default function JobDetailModal({
                     <span>📍 Mark Arrived</span>
                   </button>
                 )}
-                {(job.status === 'ARRIVED' || job.status === 'SCHEDULED' || job.status === 'NEW') && (
+                {['ARRIVED', 'SCHEDULED', 'NEW', 'ASSIGNED_TO_ENGINEER', 'ENGINEER_ACCEPTED', 'COWORKER_ASSIGNED', 'COWORKER_ACCEPTED'].includes(job.status) && (
                   <button
                     onClick={() => handleTransition('WORK_IN_PROGRESS', 'Commenced on-site diagnostics and repair')}
                     className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
@@ -726,15 +932,15 @@ export default function JobDetailModal({
                     <span>⚡ Start Work</span>
                   </button>
                 )}
-                {job.status === 'WORK_IN_PROGRESS' && (
+                {['WORK_IN_PROGRESS', 'ARRIVED', 'COWORKER_ASSIGNED', 'COWORKER_ACCEPTED'].includes(job.status) && (
                   <>
                     <button
-                      onClick={() => handleTransition('ENGINEER_VERIFICATION', 'Technician finished work and submitted for Supervisor Inspection')}
+                      onClick={() => handleTransition('UNDER_REVIEW', 'Technician finished site work and notified assigned Supervisor / Engineer for verification')}
                       className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
-                      title="Submit completed site work report to Lead Site Engineer"
+                      title="Mark site work finished and notify assigned Supervisor / Site Engineer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Submit for Supervisor Inspection</span>
+                      <span>Work Finished — Notify Supervisor / Eng</span>
                     </button>
                     <button
                       onClick={() => setShowHoldModal(true)}
@@ -778,35 +984,44 @@ export default function JobDetailModal({
             {/* Engineer / Supervisor Verification & Cancellation Inspection Actions */}
             {(activeRole === 'ENGINEER' || activeRole === 'ADMIN') && (
               <>
-                {job.status === 'ENGINEER_VERIFICATION' && (
+                {['UNDER_REVIEW', 'ENGINEER_VERIFICATION'].includes(job.status) && (
                   <>
+                    {job.status === 'UNDER_REVIEW' && (
+                      <button
+                        onClick={() => handleTransition('ENGINEER_VERIFICATION', 'Site engineer / supervisor started reviewing the technician submission and before / after photos')}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Start Review</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         const audit = {
                           stage: 'ENGINEER_VERIFICATION',
-                          status: 'APPROVED',
+                          status: 'VERIFIED',
                           actionBy: FACILITY_ROLES[activeRole]?.name,
-                          actionByRole: 'Lead Site Engineer',
-                          remarks: approvalRemarks || 'Site work, photos, and materials verified on site.',
+                          actionByRole: 'Lead Site Engineer / Supervisor',
+                          remarks: approvalRemarks || 'Work verified complete on site and forwarded to Coordinator / Manager.',
                           timestamp: new Date().toISOString(),
                         };
-                        handleTransition('COORDINATOR_REVIEW', 'Engineer verified technical execution and forward to Coordinator', audit);
+                        handleTransition('COORDINATOR_REVIEW', 'Supervisor / Engineer verified work complete and sent status to Coordinator / Manager', audit);
                         setApprovalRemarks('');
                       }}
                       className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>Verify & Forward to Coordinator</span>
+                      <span>Verify Complete & Send to Coordinator / Manager</span>
                     </button>
                     <button
                       onClick={() => {
-                        handleTransition('WORK_IN_PROGRESS', `Engineer requested rework: ${approvalRemarks || 'Please verify site execution'}`);
+                        handleTransition('WORK_IN_PROGRESS', `Supervisor / Engineer marked not complete — rework requested: ${approvalRemarks || 'Please verify site execution'}`);
                         setApprovalRemarks('');
                       }}
                       className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Request Technician Rework</span>
+                      <span>Not Complete — Request Rework</span>
                     </button>
                   </>
                 )}
@@ -846,47 +1061,25 @@ export default function JobDetailModal({
               </>
             )}
 
-            {/* Coordinator Review Actions */}
-            {(activeRole === 'COORDINATOR' || activeRole === 'ADMIN') && job.status === 'COORDINATOR_REVIEW' && (
+            {/* Manager / Job Coordinator final review and closure */}
+            {(['COORDINATOR', 'MANAGER', 'ADMIN', 'GROUP_CREATOR'].includes(activeRole)) && managementReviewStatuses.includes(job.status) && (
               <button
                 onClick={() => {
                   const audit = {
                     stage: 'COORDINATOR_REVIEW',
                     status: 'APPROVED',
                     actionBy: FACILITY_ROLES[activeRole]?.name,
-                    actionByRole: 'Job Coordinator',
-                    remarks: approvalRemarks || 'Documentation, customer receipt, and schedule verified.',
+                    actionByRole: activeRole === 'MANAGER' ? 'Operations Manager' : 'Job Coordinator',
+                    remarks: approvalRemarks || 'Final review complete; work order closed.',
                     timestamp: new Date().toISOString(),
                   };
-                  handleTransition('MANAGER_APPROVAL', 'Coordinator approved compliance; forwarded for Operations Manager Sign-off', audit);
+                  handleTransition('CLOSED', 'Manager / Job Coordinator completed the final review and closed the job.', audit);
                   setApprovalRemarks('');
                 }}
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
               >
                 <FileCheck className="w-3.5 h-3.5" />
-                <span>Coordinator Sign-off ➔ Manager</span>
-              </button>
-            )}
-
-            {/* Manager Approval Actions */}
-            {(activeRole === 'MANAGER' || activeRole === 'ADMIN') && job.status === 'MANAGER_APPROVAL' && (
-              <button
-                onClick={() => {
-                  const audit = {
-                    stage: 'MANAGER_APPROVAL',
-                    status: 'APPROVED',
-                    actionBy: FACILITY_ROLES[activeRole]?.name,
-                    actionByRole: 'Operations Manager',
-                    remarks: approvalRemarks || 'Operations Manager authorized technical and commercial sign-off.',
-                    timestamp: new Date().toISOString(),
-                  };
-                  handleTransition('FINAL_CROSS_CHECK', 'Manager approved job; moved to Final Cross-Check & Handover', audit);
-                  setApprovalRemarks('');
-                }}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
-              >
-                <Award className="w-3.5 h-3.5" />
-                <span>Manager Approval & Quality Sign-off</span>
+                <span>Review & Close Job</span>
               </button>
             )}
 
@@ -924,27 +1117,6 @@ export default function JobDetailModal({
               </>
             )}
 
-            {/* Final Cross-Check & Close */}
-            {(activeRole === 'ADMIN' || activeRole === 'MANAGER') && (job.status === 'FINAL_CROSS_CHECK' || job.status === 'MANAGER_APPROVAL') && (
-              <button
-                onClick={() => {
-                  const audit = {
-                    stage: 'FINAL_CROSS_CHECK',
-                    status: 'APPROVED',
-                    actionBy: FACILITY_ROLES[activeRole]?.name,
-                    actionByRole: 'Executive Operations',
-                    remarks: 'Handover complete. JCR report sealed.',
-                    timestamp: new Date().toISOString(),
-                  };
-                  handleTransition('CLOSED', 'Final cross-check verified. Job completed and closed successfully.', audit);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Complete & Close Job</span>
-              </button>
-            )}
-
             {/* Direct Admin Overrides */}
             {activeRole === 'ADMIN' && job.status !== 'CLOSED' && job.status !== 'CANCELLED' && (
               <div className="flex items-center gap-1 pl-2 border-l border-neutral-300 dark:border-neutral-700">
@@ -974,12 +1146,14 @@ export default function JobDetailModal({
       )}
 
       {/* Tab Navigation */}
-      <div className="px-6 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-6 text-xs font-semibold shrink-0">
+      <div className="px-3 sm:px-6 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-3 sm:gap-6 text-xs font-semibold shrink-0 overflow-x-auto">
         {[
           { id: 'overview', label: 'Work Order Details' },
           { id: 'execution', label: 'Site Execution & Diagnostics' },
           { id: 'photos', label: `Photographic Evidence (${(job.beforePhotos?.length || 0) + (job.afterPhotos?.length || 0)})` },
-          { id: 'quotation', label: job.quotation ? `Quotation (AED ${job.quotation.totalAmount})` : 'Quotation' },
+          ...(hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')
+            ? [{ id: 'quotation', label: job.quotation ? `Quotation (AED ${job.quotation.totalAmount})` : 'Quotation' }]
+            : []),
           { id: 'audit', label: `Quality & Approvals (${job.approvalHistory?.length || 0})` },
         ].map((t) => (
           <button
@@ -996,7 +1170,7 @@ export default function JobDetailModal({
       </div>
 
       {/* Body Content */}
-      <div className="p-6 overflow-y-auto flex-1 space-y-6">
+      <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
 
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
@@ -1084,6 +1258,20 @@ export default function JobDetailModal({
                 <h3 className="text-xs font-bold text-neutral-900 dark:text-white uppercase tracking-wider font-mono">
                   Complaint & Problem Scope
                 </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-2 border-b border-neutral-200 dark:border-neutral-800 text-xs">
+                  <div>
+                    <span className="text-[11px] text-neutral-400 font-mono block">Complaint Category:</span>
+                    <span className="font-semibold text-neutral-900 dark:text-white">
+                      {job.categoryName || '-'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-neutral-400 font-mono block">Subcategory / Problem:</span>
+                    <span className="font-semibold text-neutral-900 dark:text-white">
+                      {job.problemName || '-'}
+                    </span>
+                  </div>
+                </div>
                 <div>
                   <span className="text-[11px] text-neutral-400 font-mono">Services Detail:</span>
                   <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200 mt-0.5 leading-relaxed">
@@ -1131,7 +1319,7 @@ export default function JobDetailModal({
 
                 {isAssigningTeam ? (
                   <div className="p-3.5 rounded-xl bg-white dark:bg-neutral-900 border border-blue-500/30 space-y-3">
-                    <div>
+                    {canAssignEngineer ? <div>
                       <label className="block text-[11px] text-neutral-500 font-mono mb-1">
                         Lead Site Engineer / Supervisor:
                       </label>
@@ -1149,9 +1337,11 @@ export default function JobDetailModal({
                             </option>
                           ))}
                       </select>
-                    </div>
+                    </div> : <div className="text-xs text-neutral-600 dark:text-neutral-300">
+                      Lead Site Engineer / Supervisor: <strong>{job.engineerName || 'Pending manager/coordinator assignment'}</strong>
+                    </div>}
 
-                    <div className="space-y-1.5">
+                    {canAssignCoworkers && <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
                         <label className="block text-[11px] text-neutral-500 font-mono">
                           Assign Field Technicians (Coworkers):
@@ -1206,7 +1396,7 @@ export default function JobDetailModal({
                             })}
                         </div>
                       )}
-                    </div>
+                    </div>}
 
                     <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
                       <input
@@ -1250,9 +1440,9 @@ export default function JobDetailModal({
                       )}
                     </div>
                     <div>
-                      <span className="text-[11px] text-neutral-400 block font-mono">Dispatch Coordinator:</span>
+                      <span className="text-[11px] text-neutral-400 block font-mono">Created By / Dispatch Coordinator:</span>
                       <span className="font-semibold text-neutral-900 dark:text-white block mt-0.5">
-                        {job.coordinatorName || 'Fatima Al-Nuaimi (Coordinator)'}
+                        {job.createdBy || job.coordinatorName || job.statusHistory?.[0]?.userName || 'System User'}
                       </span>
                     </div>
                     <div className="sm:col-span-2">
@@ -1296,6 +1486,12 @@ export default function JobDetailModal({
                       {job.locationType}: {job.flatNumber}
                     </span>
                   </div>
+                  {job.floor && (
+                    <div>
+                      <span className="text-neutral-400 block font-mono text-[11px]">Floor:</span>
+                      <span className="font-semibold text-neutral-900 dark:text-white">{job.floor}</span>
+                    </div>
+                  )}
                   <div>
                     <span className="text-neutral-400 block font-mono text-[11px]">Scheduled Visit:</span>
                     <span className="font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
@@ -1378,113 +1574,164 @@ export default function JobDetailModal({
                   </form>
                 )}
               </div>
-
-              {/* Materials Used */}
-              <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-950/40 space-y-3">
-                <h3 className="text-xs font-bold text-neutral-900 dark:text-white uppercase tracking-wider font-mono">
-                  Parts & Materials Utilized
-                </h3>
-                <div className="flex flex-wrap gap-2">
-                  {(job.materials || []).length > 0 ? (
-                    job.materials.map((m, i) => (
-                      <span key={i} className="px-2.5 py-1 rounded-md bg-neutral-200 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 text-xs font-medium flex items-center gap-1.5">
-                        <Wrench className="w-3 h-3 text-neutral-500" />
-                        {m}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-xs text-neutral-400 italic">No replacement parts logged yet.</span>
-                  )}
-                </div>
-                {!isTerminal && hasFacilityPermission(activeRole, 'ADD_NOTES') && (
-                  <form onSubmit={handleAddMaterial} className="flex gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-                    <input
-                      type="text"
-                      placeholder="e.g. 1/2-inch Brass Ball Valve x1"
-                      value={newMaterial}
-                      onChange={(e) => setNewMaterial(e.target.value)}
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 rounded-lg bg-neutral-700 hover:bg-neutral-600 text-white text-xs font-bold transition-colors shrink-0"
-                    >
-                      Log Part
-                    </button>
-                  </form>
-                )}
-              </div>
             </div>
 
-            {/* Client Handover Signature */}
+            {/* Client E-Signature (Direct Sign or Upload Sign) */}
             <div className="space-y-4">
               <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-950/40 space-y-3">
-                <h3 className="text-xs font-bold text-neutral-900 dark:text-white uppercase tracking-wider font-mono">
-                  Client Handover Acceptance & Signature
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-neutral-900 dark:text-white uppercase tracking-wider font-mono">
+                    Client E-Signature
+                  </h3>
+                  {job.signature && !isTerminal && hasFacilityPermission(activeRole, 'CAPTURE_SIGNATURE') && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSignaturePad(true)}
+                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Replace Signature
+                    </button>
+                  )}
+                </div>
+
                 {job.signature ? (
                   <div className="p-3.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 space-y-2">
                     <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-bold text-xs">
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Client Signature Confirmed</span>
+                      <span>Client E-Signature Saved</span>
                     </div>
+                    {typeof job.signature.signatureData === 'string' && job.signature.signatureData.startsWith('data:image/') && (
+                      <div className="p-2 rounded-lg bg-white border border-emerald-200 inline-block">
+                        <img
+                          src={job.signature.signatureData}
+                          alt="Client E-Signature"
+                          className="max-h-24 w-auto object-contain"
+                        />
+                      </div>
+                    )}
                     <p className="text-xs text-neutral-700 dark:text-neutral-300">
                       Signed by: <strong>{job.signature.clientName}</strong>
                     </p>
                     <p className="text-[11px] font-mono text-neutral-400">
                       Timestamp: {new Date(job.signature.timestamp).toLocaleString()}
                     </p>
-                    {job.signature.remarks && (
-                      <p className="text-xs italic text-neutral-600 dark:text-neutral-400 mt-1">
-                        "{job.signature.remarks}"
-                      </p>
-                    )}
                   </div>
                 ) : (
                   <div className="text-center py-6 space-y-3">
                     <p className="text-xs text-neutral-500">
-                      Client acceptance signature is required before job can be closed.
+                      Add client e-signature (draw directly or upload signature image) for completion &amp; report.
                     </p>
                     {!isTerminal && hasFacilityPermission(activeRole, 'CAPTURE_SIGNATURE') && (
                       <button
+                        type="button"
                         onClick={() => setShowSignaturePad(true)}
                         className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-sm"
                       >
                         <ShieldCheck className="w-4 h-4" />
-                        <span>Capture Client Sign-off</span>
+                        <span>Add E-Signature</span>
                       </button>
                     )}
                   </div>
                 )}
 
-                {/* Inline signature pad modal */}
+                {/* E-Sign Pad / Upload Modal */}
                 {showSignaturePad && (
                   <div className="mt-3 p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
-                    <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
-                      Digital Handover Confirmation
-                    </h4>
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
+                        Client E-Signature
+                      </h4>
+                      <div className="flex rounded-lg border border-neutral-300 dark:border-neutral-700 overflow-hidden text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setSignatureMode('draw')}
+                          className={`px-2.5 py-1 ${signatureMode === 'draw' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300'}`}
+                        >
+                          Direct Sign
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSignatureMode('upload')}
+                          className={`px-2.5 py-1 ${signatureMode === 'upload' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300'}`}
+                        >
+                          Upload Sign
+                        </button>
+                      </div>
+                    </div>
+
                     <input
                       type="text"
-                      placeholder="Client Representative Full Name"
+                      placeholder="Client / Signatory Full Name"
                       value={clientSignName}
                       onChange={(e) => setClientSignName(e.target.value)}
                       className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-xs text-neutral-900 dark:text-white focus:outline-none"
                     />
-                    <div className="p-3 bg-white dark:bg-neutral-900 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 text-center text-xs text-neutral-400">
-                      ✍️ [Digital Glass Signature Pad - Tap to Stamp Signature]
-                    </div>
+
+                    {signatureMode === 'draw' ? (
+                      <div className="space-y-2">
+                        <div className="rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 bg-white overflow-hidden">
+                          <canvas
+                            ref={signatureCanvasRef}
+                            width={420}
+                            height={150}
+                            onPointerDown={handleCanvasPointerDown}
+                            onPointerMove={handleCanvasPointerMove}
+                            onPointerUp={handleCanvasPointerUp}
+                            onPointerLeave={handleCanvasPointerUp}
+                            className="w-full h-36 touch-none cursor-crosshair block"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-neutral-500">Draw signature above</span>
+                          <button
+                            type="button"
+                            onClick={clearSignatureCanvas}
+                            className="text-rose-600 hover:underline font-semibold"
+                          >
+                            Clear Pad
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <label className="flex flex-col items-center justify-center gap-1.5 p-4 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 cursor-pointer hover:border-blue-500">
+                          <Upload className="w-5 h-5 text-blue-600" />
+                          <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                            Click to upload signature image (PNG / JPG)
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleSignatureFileUpload}
+                            className="hidden"
+                          />
+                        </label>
+                        {uploadedSignData && (
+                          <div className="p-2 rounded-lg bg-white border border-neutral-200 inline-block">
+                            <img
+                              src={uploadedSignData}
+                              alt="Uploaded Signature Preview"
+                              className="max-h-24 w-auto object-contain"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="flex justify-end gap-2">
                       <button
+                        type="button"
                         onClick={() => setShowSignaturePad(false)}
                         className="px-3 py-1 rounded text-xs text-neutral-500 hover:text-neutral-700"
                       >
                         Cancel
                       </button>
                       <button
+                        type="button"
                         onClick={handleConfirmSignature}
                         className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded"
                       >
-                        Confirm & Save Signature
+                        Save E-Signature
                       </button>
                     </div>
                   </div>
@@ -1588,7 +1835,7 @@ export default function JobDetailModal({
 
                 {/* Preview of Attached Files */}
                 {attachedPhotos.length > 0 && (
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {attachedPhotos.map((item, idx) => (
                       <div key={idx} className="relative aspect-square rounded-lg overflow-hidden border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800">
                         <img
@@ -1729,7 +1976,7 @@ export default function JobDetailModal({
         )}
 
         {/* TAB 4: QUOTATION */}
-        {activeTab === 'quotation' && (
+        {activeTab === 'quotation' && hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS') && (
           <div className="space-y-4">
             {job.quotation ? (
               <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-950/40 space-y-4">
@@ -1796,8 +2043,8 @@ export default function JobDetailModal({
                   </div>
                 </div>
 
-                {/* Manager Approval for Quotation */}
-                {(activeRole === 'MANAGER' || activeRole === 'ADMIN') && job.quotation.status === 'PENDING_APPROVAL' && (
+                {/* Manager / Coordinator Approval for Quotation */}
+                {hasFacilityPermission(activeRole, 'APPROVE_QUOTATION') && job.quotation.status === 'PENDING_APPROVAL' && (
                   <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
                     <span className="text-xs text-neutral-500">
                       Managerial authorization required to execute quotation items.
@@ -1892,7 +2139,7 @@ export default function JobDetailModal({
       {/* Cancellation Submission Modal Overlay */}
       {showCancellationModal && (
         <div className="fixed inset-0 z-50 bg-neutral-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-lg shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-lg shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center">
@@ -1974,7 +2221,7 @@ export default function JobDetailModal({
                 type="button"
                 onClick={() => {
                   if (!cancellationFindings.trim()) {
-                    alert('Please enter detailed site findings for the cancellation report.');
+                    showAppToast('Please enter detailed site findings for the cancellation report.');
                     return;
                   }
                   const report = {
@@ -2023,7 +2270,7 @@ export default function JobDetailModal({
       {/* Hold Modal Overlay */}
       {showHoldModal && (
         <div className="fixed inset-0 z-50 bg-neutral-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center">

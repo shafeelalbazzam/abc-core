@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { getProfileAvatar, handleProfileAvatarError } from '../../utils/defaultAvatar';
 import {
   Ticket,
   Clock,
@@ -204,6 +205,7 @@ export default function OverviewDashboard({
   tickets = [],
   allTickets,
   isITAdmin = true,
+  isITWorkspaceUser = false,
   currentUser,
   services = [],
   careers = [],
@@ -221,6 +223,8 @@ export default function OverviewDashboard({
   );
   const resolvedTickets = tickets.filter((t) => t.status === 'Resolved' || t.status === 'Closed');
   const unassignedTickets = tickets.filter((t) => !t.assignee || !t.assignee.name || t.status === 'Open');
+
+  const dashboardRoleLabel = isITAdmin ? 'Admin' : isITWorkspaceUser ? 'IT Support' : 'IT Engineer';
 
   // Dynamic SLA compliance rate
   const slaComplianceRate = useMemo(() => {
@@ -373,18 +377,20 @@ export default function OverviewDashboard({
   }, [allTickets, tickets, adminStaffFilter]);
 
   return (
-    <div className="p-3 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto h-full text-neutral-900 dark:text-neutral-200 transition-colors">
+    <div className="min-w-0 p-3 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto h-full text-neutral-900 dark:text-neutral-200 transition-colors">
       {/* 1. Executive Operations Header */}
       <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-3.5 sm:p-5 bg-white dark:bg-neutral-950 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 shadow-xs">
         <div>
 
           <h2 className="text-lg sm:text-2xl font-bold text-neutral-900 dark:text-white tracking-tight">
-            {isITAdmin ? 'Executive IT Operations Dashboard' : `My IT Engineer Dashboard (${currentUser?.name || 'Engineer'})`}
+            {dashboardRoleLabel} Dashboard
           </h2>
           <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 mt-1 line-clamp-2 sm:line-clamp-none">
             {isITAdmin
               ? 'Real-time analytics across organization-wide incident triage queues, SLA metrics, engineering staff capacity, and digital services.'
-              : `Real-time analytics for incidents and support tickets assigned to you (${currentUser?.name}), including live resolution telemetry and SLA tracking.`}
+              : isITWorkspaceUser
+                ? 'Live incident queue metrics, SLA health, team capacity, and digital services available to IT operations.'
+                : `Real-time analytics for incidents and support tickets assigned to you (${currentUser?.name}), including live resolution telemetry and SLA tracking.`}
           </p>
         </div>
 
@@ -415,15 +421,15 @@ export default function OverviewDashboard({
       </div>
 
       {/* 2. Dynamic Live Metrics Cards (100% computed from real live state) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
         {/* Metric 1: Active Incidents */}
-        <div className="p-3.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1.5 sm:space-y-2">
+        <div className="min-w-0 p-2.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1 sm:space-y-2">
           <div className="flex items-center justify-between text-[11px] sm:text-xs font-mono font-semibold text-neutral-500 dark:text-neutral-400">
             <span className="truncate">ACTIVE INCIDENTS</span>
             <Ticket className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl sm:text-3xl font-bold text-neutral-900 dark:text-white font-mono">
+            <span className="text-xl sm:text-3xl font-bold text-neutral-900 dark:text-white font-mono">
               {activeTickets.length}
             </span>
             <span className="text-[11px] sm:text-xs text-neutral-500 font-mono">
@@ -441,13 +447,13 @@ export default function OverviewDashboard({
         </div>
 
         {/* Metric 2: SLA Compliance */}
-        <div className="p-3.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1.5 sm:space-y-2">
+        <div className="min-w-0 p-2.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1 sm:space-y-2">
           <div className="flex items-center justify-between text-[11px] sm:text-xs font-mono font-semibold text-neutral-500 dark:text-neutral-400">
             <span className="truncate">SLA COMPLIANCE</span>
             <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+            <span className="text-xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">
               {slaComplianceRate}%
             </span>
             <span className="hidden sm:inline-flex text-xs text-emerald-600 dark:text-emerald-400 font-mono font-semibold items-center gap-0.5">
@@ -461,21 +467,21 @@ export default function OverviewDashboard({
         </div>
 
         {/* Metric 3: Engineering Roster */}
-        <div className="p-3.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1.5 sm:space-y-2">
-          <div className="flex items-center justify-between text-xs font-mono font-semibold text-neutral-500 dark:text-neutral-400">
-            <span>IT STAFF & SPECIALISTS</span>
+        <div className="min-w-0 p-2.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1 sm:space-y-2">
+          <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs font-mono font-semibold text-neutral-500 dark:text-neutral-400">
+            <span className="min-w-0 truncate">IT STAFF & SPECIALISTS</span>
             <Users className="w-4 h-4 text-purple-600 dark:text-purple-400" />
           </div>
           <div className="flex items-baseline gap-2.5">
-            <span className="text-3xl font-bold text-neutral-900 dark:text-white font-mono">
+            <span className="text-xl sm:text-3xl font-bold text-neutral-900 dark:text-white font-mono">
               {teamMembers.length}
             </span>
-            <span className="text-xs text-purple-600 dark:text-purple-400 font-mono font-semibold">
+            <span className="min-w-0 truncate text-[10px] sm:text-xs text-purple-600 dark:text-purple-400 font-mono font-semibold">
               Active Roster
             </span>
           </div>
-          <div className="text-xs text-neutral-500 dark:text-neutral-400 font-mono pt-1 border-t border-neutral-100 dark:border-neutral-800/60 flex items-center justify-between">
-            <span>Support & DevOps</span>
+          <div className="text-[10px] sm:text-xs text-neutral-500 dark:text-neutral-400 font-mono pt-1 border-t border-neutral-100 dark:border-neutral-800/60 flex items-center justify-between gap-1">
+            <span className="truncate">Support & DevOps</span>
             {isITAdmin ? (
               <span
                 onClick={() => onNavigateToTab('team')}
@@ -490,16 +496,16 @@ export default function OverviewDashboard({
         </div>
 
         {/* Metric 4: Published Services & CMS */}
-        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-2">
-          <div className="flex items-center justify-between text-xs font-mono font-semibold text-neutral-500 dark:text-neutral-400">
-            <span>LIVE SERVICES & CMS</span>
+        <div className="min-w-0 p-2.5 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 shadow-xs space-y-1.5 sm:space-y-2">
+          <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs font-mono font-semibold text-neutral-500 dark:text-neutral-400">
+            <span className="min-w-0 truncate">LIVE SERVICES & CMS</span>
             <Layers className="w-4 h-4 text-teal-600 dark:text-teal-400" />
           </div>
           <div className="flex items-baseline gap-2.5">
-            <span className="text-3xl font-bold text-neutral-900 dark:text-white font-mono">
+            <span className="text-xl sm:text-3xl font-bold text-neutral-900 dark:text-white font-mono">
               {services.length}
             </span>
-            <span className="text-xs text-teal-600 dark:text-teal-400 font-mono font-semibold">
+            <span className="min-w-0 truncate text-[10px] sm:text-xs text-teal-600 dark:text-teal-400 font-mono font-semibold">
               {openCareersCount} careers open
             </span>
           </div>
@@ -516,9 +522,9 @@ export default function OverviewDashboard({
       </div>
 
       {/* 3. Dynamic Visual Charts Section (Pie & Donut Charts) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         {/* Chart Card 1: Priority Distribution Donut */}
-        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-xs space-y-4">
+        <div className="min-w-0 p-3 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-xs space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-neutral-200 dark:border-neutral-800">
             <div>
               <div className="flex items-center gap-2">
@@ -545,7 +551,7 @@ export default function OverviewDashboard({
         </div>
 
         {/* Chart Card 2: Incident Status Breakdown Donut */}
-        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-xs space-y-4">
+        <div className="min-w-0 p-3 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-xs space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-neutral-200 dark:border-neutral-800">
             <div>
               <div className="flex items-center gap-2">
@@ -574,9 +580,9 @@ export default function OverviewDashboard({
       </div>
 
       {/* 4. Priority Triage Queue & Department Volume Matrix */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
         {/* Left Column (7 cols): Priority Triage Incidents */}
-        <div className="lg:col-span-7 border border-neutral-200 dark:border-neutral-800 rounded-xl p-5 bg-white dark:bg-neutral-950 space-y-4 shadow-xs">
+        <div className="min-w-0 lg:col-span-7 border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 sm:p-5 bg-white dark:bg-neutral-950 space-y-4 shadow-xs">
           <div className="flex items-center justify-between pb-3 border-b border-neutral-200 dark:border-neutral-800">
             <div>
               <h3 className="text-sm font-mono font-bold uppercase text-neutral-900 dark:text-white flex items-center gap-2">
@@ -654,7 +660,7 @@ export default function OverviewDashboard({
         </div>
 
         {/* Right Column (5 cols): Department Category Breakdown */}
-        <div className="lg:col-span-5 border border-neutral-200 dark:border-neutral-800 rounded-xl p-5 bg-white dark:bg-neutral-950 space-y-4 shadow-xs">
+        <div className="min-w-0 lg:col-span-5 border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 sm:p-5 bg-white dark:bg-neutral-950 space-y-4 shadow-xs">
           <div className="flex items-center justify-between pb-3 border-b border-neutral-200 dark:border-neutral-800">
             <div>
               <h3 className="text-sm font-mono font-bold uppercase text-neutral-900 dark:text-white">
@@ -764,9 +770,10 @@ export default function OverviewDashboard({
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3 min-w-0">
                     <img
-                      src={staff.avatar || 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces'}
+                      src={getProfileAvatar(staff.avatar)}
                       alt={staff.name}
                       className="w-10 h-10 rounded-full object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
+                      onError={handleProfileAvatarError}
                     />
                     <div className="min-w-0">
                       <h4 className="text-sm font-bold text-neutral-900 dark:text-white truncate">

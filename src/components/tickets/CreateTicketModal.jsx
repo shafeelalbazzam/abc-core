@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { showAppToast } from '../../utils/showAppToast';
 import {
   X,
   Plus,
@@ -37,6 +38,31 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
   const [urlInput, setUrlInput] = useState('');
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const ticketFormRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onVoiceCommand = (e) => {
+      const intent = e?.detail;
+      if (!intent) return;
+      if (intent.action === 'fill_form' && intent.fields) {
+        const f = intent.fields;
+        setFormData((prev) => ({
+          ...prev,
+          ...(f.subject || f.name ? { subject: f.subject || f.name } : {}),
+          ...(f.description || f.servicesDetail ? { description: f.description || f.servicesDetail } : {}),
+          ...(f.priority ? { priority: f.priority } : {}),
+          ...(f.categoryName ? { category: f.categoryName } : {}),
+          ...(f.clientName ? { requesterName: f.clientName } : {}),
+          ...(f.clientEmail || f.email ? { requesterEmail: f.clientEmail || f.email } : {}),
+        }));
+      } else if (intent.action === 'submit_form') {
+        ticketFormRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('abc_voice_command', onVoiceCommand);
+    return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
+  }, [isOpen]);
 
   // Check if current user is IT department / admin or regular employee
   const isITDept =
@@ -186,7 +212,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!formData.subject.trim() || !formData.requesterName.trim() || !formData.description.trim()) {
-      alert('Please fill in all required fields.');
+      showAppToast('Please fill in all required fields.');
       return;
     }
 
@@ -219,7 +245,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
         )}
 
         {/* Header */}
-        <div className="px-6 py-4 bg-neutral-50 dark:bg-neutral-900/80 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 bg-neutral-50 dark:bg-neutral-900/80 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded bg-emerald-600 text-white flex items-center justify-center">
               <Plus className="w-5 h-5" />
@@ -243,7 +269,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4 text-sm overflow-y-auto max-h-[75vh]">
+        <form ref={ticketFormRef} onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-sm overflow-y-auto max-h-[75vh]">
           {/* Requester Info */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>

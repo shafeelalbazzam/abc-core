@@ -1,4 +1,5 @@
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
+import { getProfileAvatar } from '../utils/defaultAvatar';
 
 /**
  * Supabase Data Service
@@ -25,14 +26,14 @@ export const normalizeTicketRecord = (d) => {
     name: 'Staff Member',
     email: '',
     department: d.department || 'General',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces'
+    avatar: getProfileAvatar('')
   };
   if (typeof d.requester === 'object' && d.requester !== null) {
     normalizedRequester = {
       name: d.requester.name || 'Staff Member',
       email: d.requester.email || '',
       department: d.requester.department || d.department || 'General',
-      avatar: d.requester.avatar || normalizedRequester.avatar
+      avatar: getProfileAvatar(d.requester.avatar)
     };
   } else if (typeof d.requester === 'string' && d.requester.trim()) {
     if (d.requester.includes('@')) {
@@ -56,8 +57,8 @@ export const normalizeTicketRecord = (d) => {
     replies: conv,
     conversation: conv,
     assignee: d.assigned_to
-      ? (typeof d.assigned_to === 'object' ? d.assigned_to : { name: d.assigned_to, email: '', avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces' })
-      : { name: 'IT Support Team', email: 'support@albazzam.com', avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces' },
+      ? (typeof d.assigned_to === 'object' ? { ...d.assigned_to, avatar: getProfileAvatar(d.assigned_to.avatar) } : { name: d.assigned_to, email: '', avatar: getProfileAvatar('') })
+      : { name: 'IT Support Team', email: 'support@albazzam.com', avatar: getProfileAvatar('') },
     createdAt: d.created_at ? new Date(d.created_at).toLocaleDateString() : 'Recently',
     updatedAt: d.updated_at ? new Date(d.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recently',
   };
@@ -476,5 +477,64 @@ export const deleteTeamMemberFromSupabase = async (memberId) => {
 
   if (error) {
     console.error('Error deleting team member from Supabase:', error.message);
+  }
+};
+
+// ==========================================
+// APPLICATION SETTINGS (Telegram Bot, AI, General)
+// ==========================================
+export const fetchAllAppSettingsFromSupabase = async () => {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client.from('app_settings').select('key, value');
+    if (error) {
+      console.warn('Error fetching app_settings from Supabase:', error.message);
+      return null;
+    }
+    const map = {};
+    for (const row of data || []) {
+      map[row.key] = row.value;
+    }
+    if (typeof window !== 'undefined') {
+      if (map.telegram) {
+        try {
+          localStorage.setItem('abc_telegram_gateway_config', JSON.stringify(map.telegram));
+        } catch { }
+      }
+      if (map.ai) {
+        try {
+          localStorage.setItem('abc_openai_settings', JSON.stringify(map.ai));
+        } catch { }
+      }
+      if (map.general) {
+        try {
+          localStorage.setItem('abc_general_settings', JSON.stringify(map.general));
+        } catch { }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.warn('Exception fetching app_settings from Supabase:', err);
+    return null;
+  }
+};
+
+export const saveAppSettingToSupabase = async (key, value) => {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
+  try {
+    const { error } = await client.from('app_settings').upsert({
+      key: String(key),
+      value: value ?? {},
+      updated_at: new Date().toISOString(),
+    });
+    if (error) {
+      console.warn(`Error saving app_settings[${key}] to Supabase:`, error.message);
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err?.message || 'Network error' };
   }
 };
