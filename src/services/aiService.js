@@ -462,28 +462,30 @@ Output ONLY valid JSON. No markdown ticks, no commentary.`;
 export const generateScopeWithAI = async (title, category, subCategory, building, flat) => {
   const config = getOpenAIConfig();
 
-  const fallbackScope = `1. SITE PREPARATION & ISOLATION:
-- Conduct on-site safety briefing and apply Lockout/Tagout (LOTO) protocols at ${building} (${flat}).
-- Protect surrounding flooring, sanitary fixtures, and architectural finishes with heavy-duty protective membranes.
+  const fallbackScope = `1. Inspect the reported ${category} issue (${title}) at ${building}, ${flat}; confirm the cause and affected area with the site representative.\n2. Submit the confirmed repair method and any required materials for approval before procurement or replacement.\n3. Complete the approved rectification using appropriate manufacturer and site safety procedures.\n4. Test the affected system, document before-and-after condition, clear the work area, and submit the completion record for verification.\n\nMaterials, quantities and rates are subject to site inspection and approval.`;
 
-2. DIAGNOSTIC & DISASSEMBLY:
-- Perform root-cause inspection of ${title} under ${category} (${subCategory}).
-- Document pre-existing conditions with timestamped photographic records.
+  const scopePrompt = `Generate a concise, technically sound facilities quotation scope for this reported issue. Do not add prices, parts, or site facts that were not supplied.\nTitle: ${title}\nCategory: ${category}\nProblem: ${subCategory}\nProperty: ${building}\nUnit: ${flat}`;
 
-3. TECHNICAL RECTIFICATION & COMPONENT REPLACEMENT:
-- Dismantle and replace defective valves, gaskets, seals, and conduits per manufacturer specifications.
-- Apply high-performance anti-fungal waterproofing silicone sealant and torque connections to rated tolerance.
-
-4. SYSTEM RE-COMMISSIONING & CLIENT HANDOVER:
-- Execute 2-hour continuous pressure/leak test under full operational load.
-- Ensure zero drop in telemetry, clear work area of debris, and secure physical/digital sign-off from site supervisor.`;
+  if ((config.provider === 'gemini' || (!config.apiKey?.trim() && config.geminiApiKey?.trim())) && config.geminiApiKey?.trim()) {
+    try {
+      const parsed = await callGeminiJSON({
+        apiKey: config.geminiApiKey,
+        model: normalizeGeminiModel(config.geminiModel),
+        prompt: `Return JSON with one string field named scope containing a plain-text quotation scope. ${scopePrompt}`,
+      });
+      return String(parsed?.scope || '').trim() || fallbackScope;
+    } catch (e) {
+      console.warn('Gemini scope generation error:', e);
+      return fallbackScope;
+    }
+  }
 
   if (config.provider === 'claude') {
     try {
       return await callClaudeText({
         model: config.claudeModel,
         system: 'You are a senior facility engineer drafting professional, bulleted, 4-stage scopes of work for high-rise commercial and residential properties in Abu Dhabi / Dubai.',
-        prompt: `Generate a professional 4-stage engineering scope of work for:\nTitle: ${title}\nCategory: ${category}\nSub-Category: ${subCategory}\nProperty: ${building}\nUnit: ${flat}`,
+        prompt: scopePrompt,
         maxTokens: 1200,
       }) || fallbackScope;
     } catch (e) {
@@ -512,12 +514,7 @@ export const generateScopeWithAI = async (title, category, subCategory, building
           },
           {
             role: 'user',
-            content: `Generate a professional 4-stage engineering scope of work for:
-Title: ${title}
-Category: ${category}
-Sub-Category: ${subCategory}
-Property: ${building}
-Unit: ${flat}`
+            content: scopePrompt
           }
         ],
         temperature: 0.3
@@ -674,7 +671,16 @@ export const analyzeSnagPhotoWithAI = async (imageDataUrl, mode = 'takeover', co
     : 'Use the standard facilities complaint categories and identify a concise equipment/problem name.';
 
   const imageInstruction = `Analyze the attached image itself as a new, independent photo. Do not reuse any earlier photo's diagnosis or assume the previous category/problem. Use the visible defect to identify the category and subcategory. ${contextHint ? `Additional user context: ${contextHint}. Treat this only as context; the image is the primary evidence.` : ''}`;
-  const prompt = mode === 'handover'
+  const prompt = mode === 'complaint'
+    ? `You are analyzing a newly submitted facilities complaint photo. ${imageInstruction} Identify only visible evidence. Do not invent a defect when the photo only shows a room, building, flat number, or unrelated object. Return JSON with:
+      - "category": exact active catalog category if supported by visible evidence; otherwise "Unclear"
+      - "equipmentName": exact matching catalog problem if one fits, otherwise a concise issue/equipment name; use "Unclear" if no defect is visible
+      - "snagDescription": concise factual description of the visible defect, or explain that the defect is not clear
+      - "priority": one of ["Normal","Urgent","Emergency"] based only on visible risk; default "Normal"
+      - "confidence": number from 0 to 1
+      ${catalogInstructions}
+      Output only valid JSON.`
+    : mode === 'handover'
     ? `You are a Facilities Management Handover QA Inspector. ${imageInstruction} Return JSON with:
       - "category": selected from the active complaint catalog
       - "equipmentName": the specific subcategory/problem/equipment visible
@@ -757,6 +763,55 @@ export const analyzeSnagPhotoWithAI = async (imageDataUrl, mode = 'takeover', co
     console.warn('OpenAI Vision error:', err);
     throw err;
   }
+};
+
+/** Read an IT incident screenshot/photo and suggest fields for a human to review. */
+export const analyzeIncidentImageWithAI = async (imageDataUrl, categories = ['Software', 'Network', 'Mail', 'Hardware', 'Other']) => {
+  const config = getOpenAIConfig();
+  if (!imageDataUrl) throw new Error('Choose an image before starting AI analysis.');
+  const prompt = `Read this newly uploaded IT support screenshot or incident photo. Extract visible error text where possible, then suggest a concise incident subject, a factual description, a category from this list: ${categories.join(', ')}, and priority from Low, Medium, High, Urgent. Do not invent user details, actions taken, or root causes. If the image has no useful incident information, say that in the description. Return JSON only with subject, description, category, priority, recognizedText.`;
+  const normalize = (source, parsed = {}) => ({
+    source,
+    subject: String(parsed.subject || '').trim(),
+    description: String(parsed.description || '').trim(),
+    category: String(parsed.category || '').trim(),
+    priority: String(parsed.priority || '').trim(),
+    recognizedText: String(parsed.recognizedText || parsed.ocrText || '').trim(),
+  });
+  const useGemini = (config.provider === 'gemini' || (!config.apiKey?.trim() && config.provider !== 'claude'))
+    && config.geminiApiKey?.trim();
+  if (useGemini) {
+    const parsed = await callGeminiJSON({
+      apiKey: config.geminiApiKey,
+      model: normalizeGeminiModel(config.geminiModel),
+      prompt,
+      imageDataUrl,
+    });
+    return normalize('gemini-vision', parsed);
+  }
+  if (config.provider === 'claude') {
+    const parsed = await callClaudeJSON({ model: config.claudeModel, prompt, imageDataUrl });
+    return normalize('claude-vision', parsed);
+  }
+  if (!config.apiKey?.trim()) {
+    throw new Error('Image AI is not connected. Add a Gemini, OpenAI, or Claude API key in Settings.');
+  }
+  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey.trim()}` },
+    body: JSON.stringify({
+      model: config.model || 'gpt-4o-mini',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } },
+      ] }],
+      temperature: 0.1,
+      response_format: { type: 'json_object' },
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data?.error?.message || `Image analysis failed (HTTP ${response.status}).`);
+  return normalize('openai-vision', JSON.parse(data.choices?.[0]?.message?.content || '{}'));
 };
 
 /**
@@ -1293,6 +1348,127 @@ Output valid JSON only.`;
 };
 
 /**
+ * Read a photographed work-order document and extract fields for the create-job form.
+ * Uses the currently selected AI provider's vision endpoint; it never creates jobs.
+ */
+export const parseWorkOrderImageWithAI = async (imageDataUrl, availableCategories = []) => {
+  if (!/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(String(imageDataUrl || ''))) {
+    throw new Error('Choose a JPG, PNG, or WebP work-order photo first.');
+  }
+
+  const config = getOpenAIConfig();
+  const categoryNames = availableCategories.map((category) => category.name).filter(Boolean);
+  const prompt = `Read this photographed or camera-captured facilities work order. Extract only information that is visibly present; do not guess missing details, create assignments, or submit the form. Return valid JSON with these keys:
+{
+  "recognizedText": "the readable document text, preserving line breaks where practical",
+  "clusterName": "cluster name/code or empty string",
+  "buildingName": "building/tower/block name or code or empty string",
+  "flatNumber": "flat/unit number or empty string; preserve leading zeroes",
+  "floor": "floor number/text or empty string; preserve leading zeroes such as 01",
+  "locationType": "Flat or Common Area or empty string",
+  "commonAreaSection": "named common area or empty string",
+  "clientName": "client/resident name or empty string",
+  "clientPhone": "phone number or empty string",
+  "clientEmail": "email or empty string",
+  "categoryName": "best matching complaint category or empty string",
+  "problemName": "specific problem/subcategory/equipment or empty string",
+  "servicesDetail": "complaint and scope of work or empty string",
+  "contractorNotes": "contractor/field notes or empty string",
+  "specialInstructions": "additional site instructions or empty string",
+  "priority": "Normal, Urgent, Critical, Emergency, or empty string",
+  "complaintType": "AMC, Contractual, Work Order, or empty string",
+  "complaintSource": "Client Portal, Call Portal, Building Security, or empty string",
+  "engineerName": "explicitly named assigned engineer/supervisor or empty string",
+  "resolutionDays": null,
+  "jobNo": "job/work order number or empty string",
+  "csrComplaintNo": "CSR complaint number or empty string",
+  "loggedDate": "date as printed or empty string"
+}
+Available complaint categories: ${JSON.stringify(categoryNames)}. Prefer an exact category from this list when clearly applicable. If the image is blurry, leave uncertain fields empty.`;
+
+  const useGemini =
+    (config.provider === 'gemini' && config.geminiApiKey?.trim()) ||
+    (!config.apiKey?.trim() && config.provider !== 'claude' && config.geminiApiKey?.trim());
+  let parsed;
+
+  if (useGemini) {
+    parsed = await callGeminiJSON({
+      apiKey: config.geminiApiKey,
+      model: normalizeGeminiModel(config.geminiModel),
+      prompt,
+      imageDataUrl,
+    });
+  } else if (config.provider === 'claude') {
+    parsed = await callClaudeJSON({
+      model: config.claudeModel,
+      system: 'You are a careful OCR and work-order form extraction assistant. Never invent unreadable values.',
+      prompt,
+      imageDataUrl,
+    });
+  } else if (config.apiKey?.trim()) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+    try {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + config.apiKey.trim(),
+        },
+        body: JSON.stringify({
+          model: config.model || 'gpt-4o-mini',
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } },
+            ],
+          }],
+          temperature: 0.1,
+          max_tokens: 1400,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      clearTimeout(timeout);
+      if (response.ok) {
+        const data = await response.json();
+        parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
+      } else {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data?.error?.message || 'Work-order photo OCR failed (HTTP ' + response.status + ').');
+      }
+    } catch (error) {
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  } else {
+    throw new Error('Photo OCR needs an AI vision key. Configure Gemini or OpenAI in System Settings; Claude vision is available in the desktop app.');
+  }
+
+  const stringFields = [
+    'recognizedText', 'clusterName', 'buildingName', 'flatNumber', 'floor', 'locationType',
+    'commonAreaSection', 'clientName', 'clientPhone', 'clientEmail', 'categoryName', 'problemName',
+    'servicesDetail', 'contractorNotes', 'specialInstructions', 'priority', 'complaintType',
+    'complaintSource', 'engineerName', 'jobNo', 'csrComplaintNo', 'loggedDate',
+  ];
+  const result = {};
+  for (const field of stringFields) {
+    const value = parsed?.[field];
+    if (typeof value === 'string' && value.trim()) result[field] = value.trim();
+    else if (typeof value === 'number' && ['flatNumber', 'floor', 'jobNo', 'csrComplaintNo'].includes(field)) {
+      result[field] = String(value);
+    }
+  }
+  const resolutionDays = Number(parsed?.resolutionDays);
+  if (Number.isInteger(resolutionDays) && resolutionDays > 0 && resolutionDays <= 365) {
+    result.resolutionDays = resolutionDays;
+  }
+  return { source: config.provider + '-photo-ocr', ...result };
+};
+
+/**
  * Parse a global voice assistant command ("open facilities", "create new work order", "open clients", etc.)
  * using fast local command matching + Gemini / OpenAI natural-language intent fallback.
  */
@@ -1380,6 +1556,65 @@ export const parseGlobalVoiceCommandWithAI = async (rawTranscript, context = {})
     };
   };
 
+  // Resolve common read and draft requests deterministically. These actions only
+  // read records or open an editable draft; they never mutate a work order.
+  const extractJobReference = (sourceText) => {
+    const source = String(sourceText || '');
+    const match = source.match(/\b(?:work\s*order|workorder|job)\s*(?:number|no\.?|#)?\s*([a-z0-9][a-z0-9-]{1,})\b/i)
+      || source.match(/\b(?:quotation|quote|estimate)\b.{0,50}\b(?:for|job|work\s*order)\s*(?:number|no\.?|#)?\s*([a-z0-9][a-z0-9-]{1,})\b/i)
+      || source.match(/\b(?:status|report|details|summary)\s+(?:of|for)\s+(?:work\s*order|job)?\s*#?([a-z0-9][a-z0-9-]{1,})\b/i);
+    return match?.[1]?.replace(/[.,!?]+$/, '') || '';
+  };
+  const latestContextJobReference = [
+    ...(Array.isArray(context?.conversation) ? context.conversation : []).slice().reverse().map((item) => item?.text),
+    context?.lastTranscript,
+  ].map(extractJobReference).find(Boolean) || '';
+  const followUpAboutJob = /\b(?:it|that|this|there|assigned|technician|engineer|status|location|priority|due|who|where|when)\b/i.test(text);
+  const jobReference = extractJobReference(text) || (followUpAboutJob ? latestContextJobReference : '');
+  if (/\b(?:mail|email|inbox|conversation)\b/i.test(text) && /\b(?:open|show|review|check|read|inbox)\b/i.test(text)) {
+    return {
+      source: 'local-assistant-intent',
+      action: 'navigate',
+      tab: 'facilities',
+      subTab: 'mail',
+      reply: 'I’m opening Email Conversations for review.',
+    };
+  }
+  const wantsQuotation = /\b(?:prepare|generate|draft|make|create)\b.{0,45}\b(?:quotation|quote|estimate)\b|\b(?:quotation|quote|estimate)\b.{0,45}\b(?:for|job|work\s*order)\b/i.test(text);
+  if (wantsQuotation && jobReference) {
+    return {
+      source: 'local-assistant-intent',
+      action: 'prepare_quotation',
+      query: jobReference,
+      reply: `I’ll prepare an editable quotation draft for work order ${jobReference}.`,
+    };
+  }
+  if (jobReference && /\b(?:status|report|details|summary|show|check|find|tell|what|how|who|assigned|technician|engineer|coordinator|location|priority|due)\b/i.test(text)) {
+    return {
+      source: 'local-assistant-intent',
+      action: 'query_work_order',
+      query: jobReference,
+      reply: `I’ll look up work order ${jobReference}.`,
+    };
+  }
+  const asksWorkOrderList = /\b(?:work\s*orders?|jobs?)\b/i.test(text)
+    && /\b(?:show|list|count|how\s+many|report|summary|status|open|closed|completed|cancelled|in\s+progress|under\s+review|today)\b/i.test(text);
+  if (asksWorkOrderList) {
+    const lower = text.toLowerCase();
+    const status = /\b(?:under\s+review|review)\b/.test(lower) ? 'UNDER_REVIEW'
+      : /\bin\s+progress\b/.test(lower) ? 'IN_PROGRESS'
+        : /\bon\s+hold\b/.test(lower) ? 'ON_HOLD'
+          : /\b(?:closed|complete|completed)\b/.test(lower) ? 'CLOSED'
+            : /\bcancelled\b/.test(lower) ? 'CANCELLED'
+              : /\bopen\b/.test(lower) ? 'OPEN' : 'ALL';
+    return {
+      source: 'local-assistant-intent',
+      action: 'query_work_orders',
+      fields: { status, today: /\btoday\b/.test(lower) },
+      reply: 'I’ll summarize the work orders you’re allowed to view.',
+    };
+  }
+
   const config = getOpenAIConfig();
   const useGemini =
     (config.provider === 'gemini' && config.geminiApiKey?.trim()) ||
@@ -1387,27 +1622,30 @@ export const parseGlobalVoiceCommandWithAI = async (rawTranscript, context = {})
 
   const prompt = `You are the Voice AI Assistant for Al Bazzam Facilities & Operations Admin Console.
 Follow these guidelines:
-1. The user may speak in ANY language (English, Arabic, Hindi, Malayalam, Tamil, Urdu, Tagalog, Bengali, Telugu, French, Spanish, Chinese, etc., or mixed). Automatically detect the language, understand the intent, and output clean English values.
+1. The user may speak or type in ANY language or mix languages. Automatically detect it, understand the request, preserve names and record values, and reply in the same language. Return structured field values in the source form language where useful.
 2. Act directly on what the user wants: open pages/sections, open creation forms, fill form fields, save/submit forms, open/edit/delete work orders, search, export snag Excel, switch dark/light mode, or handle voice corrections/repeats.
 3. If the user is correcting a previous voice mistake (e.g. "replace X with Y", "change X to Y"), use action="replace_last" with replaceFrom and replaceTo. If they say "repeat", use action="repeat_last". If they say "listen again" / "retry", use action="retry_voice".
 
-Last spoken transcript: "${context?.lastTranscript || ''}"
-User message: "${text}"
+Last spoken transcript: ${JSON.stringify(context?.lastTranscript || '')}
+Recent chat context: ${JSON.stringify((Array.isArray(context?.conversation) ? context.conversation : []).slice(-8))}
+User message: ${JSON.stringify(text)}
 
 When the user reports a maintenance fault with its location, treat that as a request to register a new work order immediately, even if they do not say "create" or "register". Return action="create_work_order" and extract the spoken issue, cluster, building/tower, flat/unit, floor, and requested resolution days. Preserve leading zeroes in floor values such as "01". For example, "Fan is not working in cluster A building F, flat 101, floor 01. Solve within three days" means servicesDetail="Fan is not working", clusterName="A", buildingName="F", flatNumber="101", floor="01", resolutionDays=3, priority="Urgent". Do not invent a client or an engineer assignment.
 
 Return ONE valid JSON object with:
-- action: "create_work_order" | "navigate" | "open_create_job" | "open_create_ticket" | "open_create_staff" | "open_create_client" | "open_create_cluster" | "open_create_building" | "open_create_unit" | "open_create_category" | "open_job" | "edit_job" | "delete_job" | "fill_form" | "submit_form" | "set_theme" | "facilities_export_snag" | "search" | "refresh" | "close" | "replace_last" | "retry_voice" | "repeat_last" | "unknown"
+- action: "create_work_order" | "navigate" | "open_create_job" | "open_create_ticket" | "open_create_staff" | "open_create_client" | "open_create_cluster" | "open_create_building" | "open_create_unit" | "open_create_category" | "open_job" | "query_work_order" | "query_work_orders" | "prepare_quotation" | "edit_job" | "delete_job" | "fill_form" | "submit_form" | "set_theme" | "facilities_export_snag" | "search" | "refresh" | "close" | "replace_last" | "retry_voice" | "repeat_last" | "unknown"
 - tab: (for navigate / open_create_* / open_job / edit_job / delete_job) one of "dashboard" | "tickets" | "facilities" | "cms" | "team" | "settings" | "portal"
 - subTab: (optional)
-  - if tab="facilities": "jobs" | "handover" | "approvals" | "quotations" | "locations" | "clients" | "categories" | "team"
+  - if tab="facilities": "jobs" | "mail" | "handover" | "approvals" | "quotations" | "locations" | "clients" | "categories" | "team"
   - if tab="settings": "general" | "supabase" | "telegram" | "ai" | "backend" | "branding"
 - fields: object with any relevant values from { name, email, phone, role, password, code, subject, description, priority, flatNumber, floor, clusterName, buildingName, clientName, clientPhone, clientEmail, servicesDetail, contractorNotes, specialInstructions, categoryName, problemName, resolutionDays }
 - replaceFrom: string (only for replace_last)
 - replaceTo: string (only for replace_last)
 - theme: "dark" | "light" (only for set_theme)
 - query: string (only for search | open_job | edit_job | delete_job)
-- reply: short friendly 1-sentence confirmation in English
+- reply: short, friendly response in the same language the user used. Keep record values and identifiers unchanged.
+
+For questions about a specific work order, return action="query_work_order" and put its identifier in query. For a list/count/status report, return action="query_work_orders" and set fields.status to one of ALL, OPEN, IN_PROGRESS, UNDER_REVIEW, ON_HOLD, CLOSED, CANCELLED; set fields.today=true only when asked for today. For a quotation request tied to a work order, return action="prepare_quotation" and put the identifier in query. Quotation preparation only opens a draft for human review; never invent prices or claim the quotation was saved.
 
 Output valid JSON only.`;
 
@@ -1476,6 +1714,7 @@ Output valid JSON only.`;
     };
   }
   const offlineTable = [
+    [/\b(?:mail|email|inbox|conversation)\b/, { action: 'navigate', tab: 'facilities', subTab: 'mail', reply: 'Opening Email Conversations.' }],
     [/^(?:save|submit)\b/, { action: 'submit_form', reply: 'Saving form.' }],
     [/\b(?:new|create|add)\s+(?:a\s+)?(?:new\s+)?staff\b/, { action: 'open_create_staff', tab: 'team', reply: 'Opening Add Staff form.' }],
     [/\b(?:new|create|add)\s+(?:a\s+)?(?:new\s+)?client\b/, { action: 'open_create_client', tab: 'facilities', subTab: 'clients', reply: 'Opening Add Client form.' }],
@@ -1497,3 +1736,85 @@ Output valid JSON only.`;
     reply: 'Please configure a Gemini, OpenAI, or Claude API connection in Settings for full AI Voice Assistant control.',
   };
 };
+
+export async function draftEmailReplyWithAI({ subject = '', bodyText = '', language = '' } = {}) {
+  const config = getOpenAIConfig();
+  const prompt = `Write a concise, professional facilities-management reply to the email below. Reply in the same language as the email, unless a different language is explicitly requested. Acknowledge the issue, ask only for critical missing information, and never promise a visit date, completion date, price, approval, or work-order number unless it appears in the supplied information. This is a draft for a human to review; do not claim that it was sent.\n\nDetected language: ${language || 'detect automatically'}\nSubject: ${String(subject).slice(0, 1000)}\nEmail content:\n${String(bodyText).slice(0, 12000)}\n\nReturn JSON with one key: replyText.`;
+
+  if (config.provider === 'gemini' && config.geminiApiKey?.trim()) {
+    const result = await callGeminiJSON({
+      apiKey: config.geminiApiKey.trim(),
+      model: normalizeGeminiModel(config.geminiModel),
+      prompt,
+    });
+    if (result?.replyText) return String(result.replyText).trim();
+  }
+
+  if (config.provider === 'claude') {
+    const result = await callClaudeText({
+      model: config.claudeModel || DEFAULT_CLAUDE_MODEL,
+      system: 'You draft careful customer-service emails for facilities maintenance. Keep the customer’s language and never invent promises.',
+      prompt,
+      maxTokens: 900,
+    });
+    return String(result || '').trim();
+  }
+
+  if (config.apiKey?.trim()) {
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey.trim()}` },
+      body: JSON.stringify({
+        model: config.model || 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: 'You draft careful customer-service emails for facilities maintenance. Keep the customer’s language and never invent promises.' },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.2,
+        response_format: { type: 'json_object' },
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data?.error?.message || `Email reply generation failed (${response.status}).`);
+    const parsed = JSON.parse(data?.choices?.[0]?.message?.content || '{}');
+    if (parsed?.replyText) return String(parsed.replyText).trim();
+  }
+
+  throw new Error('Configure a Gemini, OpenAI, or Claude API key to draft an email reply.');
+}
+
+export async function localizeAssistantReplyWithAI({ reply = '', userText = '', languageHint = '' } = {}) {
+  const source = String(reply || '').trim();
+  if (!source || !String(userText || '').trim()) return source;
+  const config = getOpenAIConfig();
+  const prompt = `Answer the user in the same language and script as their latest message. Translate the assistant reply below faithfully and naturally. Preserve job IDs, names, phone numbers, dates, and amounts exactly. Do not add new facts.\n\nUser message: ${JSON.stringify(String(userText).slice(0, 3000))}\nLanguage hint: ${languageHint || 'detect from user message'}\nAssistant reply to localize: ${JSON.stringify(source.slice(0, 5000))}\n\nReturn JSON with one key: replyText.`;
+  try {
+    if (config.provider === 'gemini' && config.geminiApiKey?.trim()) {
+      const result = await callGeminiJSON({ apiKey: config.geminiApiKey.trim(), model: normalizeGeminiModel(config.geminiModel), prompt });
+      return String(result?.replyText || source).trim();
+    }
+    if (config.provider === 'claude') {
+      const result = await callClaudeText({ model: config.claudeModel || DEFAULT_CLAUDE_MODEL, system: 'Translate assistant responses into the same language as the user.', prompt, maxTokens: 700 });
+      return String(result || source).trim();
+    }
+    if (config.apiKey?.trim()) {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey.trim()}` },
+        body: JSON.stringify({
+          model: config.model || 'gpt-4o-mini',
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) return source;
+      const parsed = JSON.parse(data?.choices?.[0]?.message?.content || '{}');
+      return String(parsed?.replyText || source).trim();
+    }
+  } catch (error) {
+    console.warn('Assistant reply localization failed:', error?.message || error);
+  }
+  return source;
+}

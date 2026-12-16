@@ -8,13 +8,15 @@ import {
   Volume2,
   VolumeX,
   Loader2,
-  Terminal,
   Trash2,
   Minimize2,
   Maximize2,
+  Bot,
+  UserRound,
 } from 'lucide-react';
 import {
   parseGlobalVoiceCommandWithAI,
+  localizeAssistantReplyWithAI,
   getOpenAIConfig,
   saveAIConfigToSupabase,
   getAnthropicSecureStatus,
@@ -23,6 +25,10 @@ import {
 } from '../../services/aiService';
 
 const QUICK_COMMANDS = [
+  'Show status for job 435',
+  'Prepare quotation for job 435',
+  'Show open work orders',
+  'Open Mail Review',
   'Open Staff Directory',
   'Create New Staff',
   'New Work Order',
@@ -71,6 +77,18 @@ const normalizeVoicePreviewFields = (fields = {}) => ({
   priority: fields.priority || '',
 });
 
+const speechLocaleForReply = (text, preferred = 'auto') => {
+  const value = String(text || '');
+  if (/[\u0600-\u06FF]/.test(value)) return preferred === 'ur-PK' ? 'ur-PK' : 'ar-AE';
+  if (/[\u0900-\u097F]/.test(value)) return 'hi-IN';
+  if (/[\u0D00-\u0D7F]/.test(value)) return 'ml-IN';
+  if (/[\u0B80-\u0BFF]/.test(value)) return 'ta-IN';
+  if (/[\u0C00-\u0C7F]/.test(value)) return 'te-IN';
+  if (/[\u0980-\u09FF]/.test(value)) return 'bn-BD';
+  if (preferred && preferred !== 'auto') return preferred;
+  return typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+};
+
 export default function GlobalVoiceAssistant({ onExecuteCommand }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -86,7 +104,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
       id: 'welcome',
       type: 'assistant',
       action: 'READY',
-      text: 'Voice AI Assistant ready. Speak or type any command — e.g. "Open Staff Directory", "Create a new staff", "Fill staff name Ali", "Save".',
+      text: 'AI Assistant ready. Ask about a work order, request a quotation draft, report on visible jobs, create a work order, or navigate the console.',
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
@@ -172,11 +190,29 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = 'en-US';
+      utter.lang = speechLocaleForReply(text, voiceLang);
       utter.rate = 1.05;
       window.speechSynthesis.speak(utter);
     } catch { }
   };
+
+  useEffect(() => {
+    const onAssistantReply = async (event) => {
+      const detail = event?.detail || {};
+      const message = String(detail.message || '').trim();
+      if (!message) return;
+      const localizedMessage = await localizeAssistantReplyWithAI({
+        reply: message,
+        userText: lastTranscriptRef.current,
+        languageHint: voiceLang,
+      });
+      appendLog({ type: 'assistant', action: detail.action || 'RESULT', text: localizedMessage });
+      lastReplyRef.current = localizedMessage;
+      speakText(localizedMessage);
+    };
+    window.addEventListener('abc_voice_assistant_reply', onAssistantReply);
+    return () => window.removeEventListener('abc_voice_assistant_reply', onAssistantReply);
+  }, [speakReplies, voiceLang]);
 
   const runCommand = async (rawText) => {
     const clean = String(rawText || '').trim();
@@ -193,6 +229,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
     try {
       const intent = await parseGlobalVoiceCommandWithAI(clean, {
         lastTranscript: lastTranscriptRef.current,
+        conversation: logs.slice(-10).map(({ type, text }) => ({ role: type, text: String(text || '').slice(0, 600) })),
       });
 
       setVoiceDraft((current) => voiceDraftVersionRef.current === draftVersion
@@ -238,13 +275,18 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
 
       lastTranscriptRef.current = clean;
       const msg = intent.reply || 'Done.';
-      lastReplyRef.current = msg;
+      const localizedMsg = await localizeAssistantReplyWithAI({
+        reply: msg,
+        userText: clean,
+        languageHint: voiceLang,
+      });
+      lastReplyRef.current = localizedMsg;
       appendLog({
         type: 'assistant',
         action: String(intent.action || 'DONE').toUpperCase(),
-        text: msg,
+        text: localizedMsg,
       });
-      speakText(msg);
+      speakText(localizedMsg);
       if (intent.action && intent.action !== 'unknown') {
         onExecuteCommand?.(intent);
         const handledByApp = [
@@ -252,6 +294,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
           'facilities_export_snag', 'open_job', 'edit_job', 'delete_job',
           'open_create_client', 'open_create_cluster', 'open_create_building',
           'open_create_unit', 'open_create_category', 'open_create_staff',
+          'query_work_order', 'query_work_orders', 'prepare_quotation',
           'navigate', 'close',
         ].includes(intent.action);
         if (!onExecuteCommand || !handledByApp) {
@@ -404,11 +447,11 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
           <div className="px-3 sm:px-4 py-3 border-b border-neutral-800 bg-neutral-900/90 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0">
-                <Terminal className="w-4 h-4" />
+                <Bot className="w-4 h-4" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <p className="text-[11px] sm:text-xs font-bold text-white truncate">AI Voice Terminal</p>
+                  <p className="text-[11px] sm:text-xs font-bold text-white truncate">Al Bazzam Assistant</p>
                   <span
                     className={`w-2 h-2 rounded-full ${
                       isAiConnected ? 'bg-emerald-400' : 'bg-amber-400'
@@ -416,7 +459,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
                   />
                 </div>
                 <p className="text-[9px] sm:text-[10px] font-mono text-neutral-400 truncate">
-                  {isAiConnected ? 'AI Connected • All Languages' : 'Smart Command Mode'}
+                  {isAiConnected ? 'Jobs · Mail · Quotations · Multilingual' : 'Chat and voice commands'}
                 </p>
               </div>
             </div>
@@ -428,7 +471,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
                 title="Voice Language (Auto or specific language)"
                 className="w-11 sm:w-auto px-1.5 py-1 rounded-md border border-neutral-700 bg-neutral-800 text-[9px] sm:text-[10px] font-mono text-neutral-200"
               >
-                <option value="auto">Auto</option>
+                <option value="auto">Device</option>
                 <option value="en-US">EN</option>
                 <option value="ar-AE">AR</option>
                 <option value="hi-IN">HI</option>
@@ -442,6 +485,22 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
                 <option value="es-ES">ES</option>
                 <option value="zh-CN">ZH</option>
                 <option value="de-DE">DE</option>
+                <option value="pt-BR">PT</option>
+                <option value="id-ID">ID</option>
+                <option value="ru-RU">RU</option>
+                <option value="ja-JP">JA</option>
+                <option value="ko-KR">KO</option>
+                <option value="it-IT">IT</option>
+                <option value="tr-TR">TR</option>
+                <option value="fa-IR">FA</option>
+                <option value="fil-PH">FIL</option>
+                <option value="vi-VN">VI</option>
+                <option value="ne-NP">NE</option>
+                <option value="si-LK">SI</option>
+                <option value="pa-IN">PA</option>
+                <option value="kn-IN">KN</option>
+                <option value="gu-IN">GU</option>
+                <option value="mr-IN">MR</option>
               </select>
               <button
                 type="button"
@@ -516,31 +575,62 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
             </select>
           </div>
 
-          {/* Scrollable Terminal / Action Feed */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 font-mono text-xs">
+          {/* Messenger-style conversation */}
+          <div className="flex-1 overflow-y-auto bg-neutral-900/45 p-3.5 space-y-3 text-sm">
             {logs.map((item) => (
-              <div
-                key={item.id}
-                className={`rounded-xl p-2.5 border ${
-                  item.type === 'user'
-                    ? 'bg-neutral-900 border-neutral-800 text-neutral-100'
-                    : 'bg-blue-950/30 border-blue-900/40 text-blue-100'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                    {item.type === 'user' ? '> You' : `AI [${item.action || 'OK'}]`}
+              <div key={item.id} className={`flex items-end gap-2 ${item.type === 'user' ? 'justify-end' : 'justify-start'}`}>
+                {item.type !== 'user' && (
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-700 text-white">
+                    <Bot className="h-4 w-4" />
                   </span>
-                  <span className="text-[10px] text-neutral-500">{item.time}</span>
+                )}
+                <div className={`max-w-[88%] rounded-2xl px-3 py-2 shadow-sm ${item.type === 'user'
+                  ? 'rounded-br-md bg-emerald-700 text-white'
+                  : 'rounded-bl-md border border-neutral-800 bg-neutral-950 text-neutral-100'}`}>
+                  <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed font-sans">{item.text}</p>
+                  <div className={`mt-1 flex items-center justify-end gap-1.5 text-[9px] ${item.type === 'user' ? 'text-emerald-100/75' : 'text-neutral-500'}`}>
+                    {item.type !== 'user' && item.action && item.action !== 'READY' && <span className="mr-auto uppercase tracking-wide">{item.action}</span>}
+                    <span>{item.time}</span>
+                  </div>
                 </div>
-                <p className="text-[11px] leading-relaxed font-sans">{item.text}</p>
+                {item.type === 'user' && (
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-700 text-neutral-100">
+                    <UserRound className="h-4 w-4" />
+                  </span>
+                )}
               </div>
             ))}
 
+            {isProcessing && (
+              <div className="flex items-end gap-2" role="status" aria-live="polite">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-700 text-white"><Bot className="h-4 w-4" /></span>
+                <div className="rounded-2xl rounded-bl-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-neutral-400">Thinking…</div>
+              </div>
+            )}
+
             {isListening && (
-              <div className="rounded-xl p-2.5 border border-rose-500/40 bg-rose-950/20 text-rose-200 text-[11px] flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-                <span>{transcript || 'Listening... speak your command'}</span>
+              <div role="status" aria-live="polite" className="rounded-xl p-2.5 border border-rose-500/40 bg-rose-950/20 text-rose-200 text-[11px] flex items-center gap-2.5">
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[9px] font-bold uppercase tracking-[0.16em] text-rose-300">Recording now · speak command</span>
+                    <div className="voice-recording-wave" aria-hidden="true">
+                      {Array.from({ length: 18 }, (_, index) => (
+                        <span
+                          key={index}
+                          style={{
+                            '--voice-bar-height': `${5 + ((index * 7) % 10)}px`,
+                            '--voice-bar-delay': `${(index % 6) * 0.09}s`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <span className="block truncate text-neutral-100">{transcript || 'Listening for your command…'}</span>
+                </div>
               </div>
             )}
             <div ref={logEndRef} />
@@ -640,7 +730,8 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
                     ? 'bg-rose-600 hover:bg-rose-700 animate-pulse'
                     : 'bg-indigo-600 hover:bg-indigo-700'
                 }`}
-                title={isListening ? 'Stop Listening' : 'Speak Command'}
+                title={isListening ? 'Stop voice recording' : 'Start voice recording'}
+                aria-label={isListening ? 'Stop voice recording' : 'Start voice recording'}
               >
                 {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
@@ -649,7 +740,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
                 type="text"
                 value={transcript}
                 onChange={(e) => setTranscript(e.target.value)}
-                placeholder='Ask AI: "Create a new staff", "Fill staff name Ali"...'
+                placeholder="Message Al Bazzam Assistant…"
                 className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-neutral-800 border border-neutral-700 text-white placeholder-neutral-500 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
 
@@ -657,7 +748,7 @@ export default function GlobalVoiceAssistant({ onExecuteCommand }) {
                 type="submit"
                 disabled={isProcessing || !transcript.trim()}
                 className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 shrink-0"
-                title="Run Command"
+                title="Send message"
               >
                 {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               </button>

@@ -1,5 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 
+let cachedClient = null;
+let cachedClientKey = '';
+
 export const getSupabaseConfig = () => {
   const envUrl = import.meta.env.VITE_SUPABASE_URL || '';
   const envKey =
@@ -29,10 +32,21 @@ export const isSupabaseConfigured = () => {
 // Create client dynamically or export instance
 export const getSupabaseClient = () => {
   const { url, key } = getSupabaseConfig();
-  if (isSupabaseConfigured()) {
-    return createClient(url, key);
+  if (!isSupabaseConfigured()) return null;
+
+  const clientKey = `${url}|${key}`;
+  if (!cachedClient || cachedClientKey !== clientKey) {
+    cachedClient = createClient(url, key, {
+      auth: {
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        persistSession: true,
+      },
+    });
+    cachedClientKey = clientKey;
   }
-  return null;
+
+  return cachedClient;
 };
 
 export const supabase = getSupabaseClient();

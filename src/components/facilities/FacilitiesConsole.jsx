@@ -29,6 +29,7 @@ import {
   XCircle,
   FileSpreadsheet,
   ArrowLeft,
+  Mail,
 } from 'lucide-react';
 import { exportSnagReportToExcel } from '../../utils/excelExport';
 import { isSupabaseConfigured } from '../../lib/supabaseClient';
@@ -83,7 +84,9 @@ import LocationsManager from './LocationsManager';
 import ClientsManager from './ClientsManager';
 import HandoverTakeoverManager from './HandoverTakeoverManager';
 import ComplaintCatalogManager from './ComplaintCatalogManager';
+import EmailIntakeManager from './EmailIntakeManager';
 import { useConfirmDialog } from '../../utils/useConfirmDialog';
+import { generateScopeWithAI } from '../../services/aiService';
 
 const normalizeDirectoryLabel = (value) => String(value || '')
   .toLowerCase()
@@ -122,11 +125,12 @@ export default function FacilitiesConsole({
 
   const activeRole = facilityRoleForUser(currentUser, isAdmin);
   const isTechnician = activeRole === 'COWORKER';
+  const canReviewEmail = hasFacilityPermission(activeRole, 'REVIEW_EMAIL');
   const canViewAllJobs = hasFacilityPermission(activeRole, 'VIEW_ALL_JOBS');
   const visibleJobs = useMemo(() => (
     canViewAllJobs ? jobs : jobs.filter((job) => isJobAssignedToUser(job, currentUser))
   ), [jobs, canViewAllJobs, currentUser]);
-  const [consoleTab, setConsoleTab] = useState('jobs'); // jobs, approvals, quotations, locations, clients, categories, handover
+  const [consoleTab, setConsoleTab] = useState('jobs'); // jobs, mail, approvals, quotations, locations, clients, categories, handover
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [clusterFilter, setClusterFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
@@ -145,6 +149,7 @@ export default function FacilitiesConsole({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingJob, setEditingJob] = useState(null);
   const [quotationJob, setQuotationJob] = useState(null);
+  const [quotationDraft, setQuotationDraft] = useState(null);
   const [isSyncing, setIsSyncing] = useState(() => isSupabaseConfigured());
   const [pendingVoiceWorkOrder, setPendingVoiceWorkOrder] = useState(null);
   const [mobileSectionOpen, setMobileSectionOpen] = useState(false);
@@ -153,7 +158,8 @@ export default function FacilitiesConsole({
     if (isTechnician && ['handover', 'approvals'].includes(consoleTab)) {
       setConsoleTab('jobs');
     }
-  }, [isTechnician, consoleTab]);
+    if (!canReviewEmail && consoleTab === 'mail') setConsoleTab('jobs');
+  }, [isTechnician, canReviewEmail, consoleTab]);
 
   useEffect(() => {
     const onMobileBack = (e) => {
@@ -177,10 +183,11 @@ export default function FacilitiesConsole({
       const intent = e?.detail;
       if (!intent) return;
       if (intent.action === 'navigate' && intent.tab === 'facilities' && intent.subTab) {
-        const restrictedTechnicianTab = isTechnician && ['handover', 'approvals'].includes(intent.subTab);
-        setConsoleTab(restrictedTechnicianTab ? 'jobs' : intent.subTab);
-        if (restrictedTechnicianTab) {
-          onShowToast?.('Handover and approval pipeline views are not available for technicians.', 'warning');
+        const restrictedTab = (isTechnician && ['handover', 'approvals'].includes(intent.subTab))
+          || (!canReviewEmail && intent.subTab === 'mail');
+        setConsoleTab(restrictedTab ? 'jobs' : intent.subTab);
+        if (restrictedTab) {
+          onShowToast?.('That Facilities section is not available for your role.', 'warning');
         }
         setSelectedJob(null);
         setShowCreateModal(false);
@@ -367,6 +374,130 @@ export default function FacilitiesConsole({
         setEditingJob(null);
         setMobileSectionOpen(true);
         await handleCreateJob(newJob, { notifyViaTelegram: true });
+      } else if (['query_work_order', 'prepare_quotation'].includes(intent.action)) {
+        const query = String(intent.query || '').trim();
+        const normalizedQuery = query.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const requestedNumber = /^\d+$/.test(query) ? Number(query) : null;
+        const matched = visibleJobs.find((job) => {
+          const ids = [job.jobNo, job.id, job.csrComplaintNo].map((value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+          if (ids.some((id) => id && (id === normalizedQuery || id.endsWith(normalizedQuery)))) return true;
+          if (requestedNumber !== null) {
+            return ids.some((id) => {
+              const tail = id.match(/(\d+)$/)?.[1];
+              return tail && Number(tail) === requestedNumber;
+            });
+          }
+          return ids.some((id) => id && (id.includes(normalizedQuery) || normalizedQuery.includes(id)));
+        });
+
+        if (!matched) {
+          window.dispatchEvent(new CustomEvent('abc_voice_assistant_reply', {
+            detail: { action: 'NOT FOUND', message: `I couldn’t find a work order matching “${query}” in the records available to your role.` },
+          }));
+          return;
+        }
+
+        if (intent.action === 'query_work_order') {
+          const status = JOB_STATUSES.find((item) => item.id === String(matched.status || '').toUpperCase())?.label
+            || String(matched.status || 'Unknown').replace(/_/g, ' ');
+          const location = [matched.clusterName, matched.building, matched.locationType === 'Flat' ? `Flat ${matched.flatNumber}` : matched.flatNumber]
+            .filter(Boolean).join(', ');
+          const technicians = (matched.assignedCoworkers || []).map((person) => person?.name || person).filter(Boolean).join(', ');
+          const updated = matched.updatedAt ? new Date(matched.updatedAt).toLocaleString() : '';
+          const summary = [
+            `${matched.jobNo || matched.id} is ${status}.`,
+            matched.problemName || matched.servicesDetail ? `Issue: ${matched.problemName || matched.servicesDetail}.` : '',
+            location ? `Location: ${location}.` : '',
+            matched.priority ? `Priority: ${matched.priority}.` : '',
+            matched.engineerName ? `Site engineer: ${matched.engineerName}.` : '',
+            technicians ? `Assigned technicians: ${technicians}.` : '',
+            updated ? `Last updated ${updated}.` : '',
+          ].filter(Boolean).join(' ');
+          setConsoleTab('jobs');
+          setShowCreateModal(false);
+          setSelectedJob(matched);
+          setMobileSectionOpen(true);
+          window.dispatchEvent(new CustomEvent('abc_voice_assistant_reply', {
+            detail: { action: 'WORK ORDER', message: summary },
+          }));
+        } else {
+          if (!hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')) {
+            window.dispatchEvent(new CustomEvent('abc_voice_assistant_reply', {
+              detail: { action: 'ACCESS', message: 'Your role can view this work order but cannot prepare quotations.' },
+            }));
+            return;
+          }
+          const scope = await generateScopeWithAI(
+            matched.problemName || matched.servicesDetail || 'Facilities maintenance',
+            matched.categoryName || 'General Maintenance',
+            matched.problemName || 'Inspection and rectification',
+            matched.building || matched.buildingNumber || 'Property',
+            matched.flatNumber || matched.commonAreaSection || 'Common area',
+          );
+          const title = `${matched.problemName || matched.categoryName || 'Maintenance'} — ${matched.building || matched.buildingNumber || 'Property'}${matched.flatNumber ? `, Flat ${matched.flatNumber}` : ''}`;
+          setSelectedJob(null);
+          setShowCreateModal(false);
+          setConsoleTab('quotations');
+          setQuotationJob(matched);
+          setQuotationDraft({
+            description: `${title}\n\n${scope}`,
+            items: [{
+              description: matched.problemName || matched.servicesDetail || 'Inspection and rectification works',
+              quantity: 1,
+              unitPrice: 0,
+              labourCharges: 0,
+              vatRate: 0.05,
+              total: 0,
+            }],
+            approvalRemarks: '',
+          });
+          setMobileSectionOpen(true);
+          window.dispatchEvent(new CustomEvent('abc_voice_assistant_reply', {
+            detail: { action: 'QUOTATION DRAFT', message: `The quotation draft for ${matched.jobNo || matched.id} is ready. The scope is suggested by AI, price fields are left at AED 0 for you to enter verified amounts, and nothing has been saved yet.` },
+          }));
+        }
+      } else if (intent.action === 'query_work_orders') {
+        const requestedStatus = String(intent.fields?.status || 'ALL').toUpperCase();
+        const statusGroups = {
+          OPEN: null,
+          IN_PROGRESS: ['TRAVEL_STARTED', 'ARRIVED', 'WORK_IN_PROGRESS'],
+          UNDER_REVIEW: ['UNDER_REVIEW', 'WORK_COMPLETED', 'VERIFIED', 'ENGINEER_VERIFICATION', 'COORDINATOR_REVIEW', 'MANAGER_APPROVAL', 'FINAL_CROSS_CHECK'],
+          ON_HOLD: ['ON_HOLD', 'NEED_QUOTATION', 'NEED_MATERIALS'],
+          CLOSED: ['CLOSED', 'COMPLETED', 'HANDOVER_COMPLETED'],
+          CANCELLED: ['CANCELLED'],
+        };
+        const targetStatuses = statusGroups[requestedStatus];
+        const now = new Date();
+        const todaysJobs = visibleJobs.filter((job) => {
+          const status = String(job.status || '').toUpperCase();
+          const statusMatch = requestedStatus === 'ALL'
+            ? true
+            : requestedStatus === 'OPEN'
+              ? !isTerminalJobStatus(status)
+              : (targetStatuses || []).includes(status);
+          if (!statusMatch) return false;
+          if (!intent.fields?.today) return true;
+          const dateValue = /CLOSED|COMPLETED/.test(status) ? job.updatedAt : job.createdAt;
+          if (!dateValue) return false;
+          const date = new Date(dateValue);
+          return !Number.isNaN(date.getTime()) && date.getFullYear() === now.getFullYear()
+            && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+        });
+        const recent = todaysJobs.slice().sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0)).slice(0, 5);
+        const examples = recent.map((job) => {
+          const statusLabel = JOB_STATUSES.find((item) => item.id === String(job.status || '').toUpperCase())?.label || String(job.status || '').replace(/_/g, ' ');
+          const place = [job.building, job.flatNumber ? `Flat ${job.flatNumber}` : ''].filter(Boolean).join(', ');
+          return `${job.jobNo || job.id}: ${statusLabel}${place ? ` at ${place}` : ''}`;
+        });
+        const scope = intent.fields?.today ? 'today' : 'matching';
+        const filterText = requestedStatus === 'ALL' ? 'work orders' : `${requestedStatus.toLowerCase().replace(/_/g, ' ')} work orders`;
+        const message = `${todaysJobs.length} ${filterText} ${scope} are visible to your role.${examples.length ? ` Recent: ${examples.join('; ')}.` : ''}`;
+        setConsoleTab('jobs');
+        setSelectedJob(null);
+        setMobileSectionOpen(true);
+        window.dispatchEvent(new CustomEvent('abc_voice_assistant_reply', {
+          detail: { action: 'WORK ORDER REPORT', message },
+        }));
       } else if (intent.action === 'open_job' || intent.action === 'edit_job' || intent.action === 'delete_job') {
         const q = String(intent.query || '').trim().toLowerCase();
         const num = Number(q.replace(/^#/, ''));
@@ -409,7 +540,7 @@ export default function FacilitiesConsole({
     };
     window.addEventListener('abc_voice_command', onVoiceCommand);
     return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
-  }, [activeRole, visibleJobs, clusters, buildings, units, complaintCategories, clients, currentUser, isSyncing]);
+  }, [activeRole, visibleJobs, clusters, buildings, units, complaintCategories, clients, currentUser, isSyncing, canReviewEmail]);
 
   useEffect(() => {
     if (!pendingVoiceWorkOrder || isSyncing) return undefined;
@@ -1049,6 +1180,15 @@ export default function FacilitiesConsole({
     });
   }, [visibleJobs, statusFilter, clusterFilter, priorityFilter, searchQuery]);
 
+  const quickStatusTabs = [
+    { id: 'ALL', label: 'All', count: visibleJobs.length },
+    { id: 'ACTIVE', label: 'In Progress', count: stats.active },
+    { id: 'ON_HOLD', label: 'On Hold', count: stats.onHold },
+    { id: 'APPROVALS', label: 'Under Review', count: stats.pendingApproval },
+    { id: 'CLOSED', label: 'Closed', count: stats.closed },
+    { id: 'CANCELLED', label: 'Cancelled', count: stats.cancelled },
+  ];
+
 
   // Dedicated Full-Page View: Create / Edit Work Order
   if (showCreateModal) {
@@ -1101,14 +1241,17 @@ export default function FacilitiesConsole({
                 return;
               }
               setSelectedJob(null);
+              setQuotationDraft(null);
               setQuotationJob(j);
             }}
           />
           {quotationJob && hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS') && (
             <QuotationModal
+              key={quotationJob.id}
               job={quotationJob}
               activeRole={activeRole}
-              onClose={() => setQuotationJob(null)}
+              initialDraft={quotationDraft}
+              onClose={() => { setQuotationJob(null); setQuotationDraft(null); }}
               onSaveQuotation={handleSaveQuotation}
             />
           )}
@@ -1216,7 +1359,7 @@ export default function FacilitiesConsole({
                 setEditingJob(null);
                 setShowCreateModal(true);
               }}
-              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all"
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all"
             >
               <Plus className="w-4 h-4" />
               <span>New Work Order</span>
@@ -1229,6 +1372,7 @@ export default function FacilitiesConsole({
                 { id: 'handover', label: 'Handover & Takeover', sub: 'AI Photo & Voice Snag Automation', icon: FileSpreadsheet, color: 'text-indigo-600 bg-indigo-500/10' },
                 { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', sub: `${stats.pendingApproval} pending review`, icon: ShieldCheck, color: 'text-purple-600 bg-purple-500/10' },
               ] : []),
+              ...(canReviewEmail ? [{ id: 'mail', label: 'Email Conversations', sub: 'AI intake · manual review', icon: Mail, color: 'text-emerald-600 bg-emerald-500/10' }] : []),
               ...(hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')
                 ? [{ id: 'quotations', label: 'Quotations Studio', sub: `${stats.quotationsCount} quotations`, icon: FileText, color: 'text-emerald-600 bg-emerald-500/10' }]
                 : []),
@@ -1283,8 +1427,17 @@ export default function FacilitiesConsole({
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Facilities</span>
           </button>
-          <span className="text-[11px] font-mono font-bold text-neutral-500 uppercase">
-            {consoleTab}
+          <span className="truncate text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+            {{
+              jobs: 'Live Jobs & Work Orders',
+              approvals: 'Review Queue',
+              quotations: 'Quotations Studio',
+              locations: 'Clusters & Buildings',
+              clients: 'Clients Directory',
+              categories: 'Complaint Categories',
+              handover: 'Handover & Takeover',
+              mail: 'Email Conversations',
+            }[consoleTab] || 'Facilities'}
           </span>
         </div>
       )}
@@ -1298,6 +1451,7 @@ export default function FacilitiesConsole({
               { id: 'handover', label: 'Handover & Takeover', count: 'AI' },
               { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', count: stats.pendingApproval },
             ] : []),
+            ...(canReviewEmail ? [{ id: 'mail', label: 'Email Conversations', count: 'AI' }] : []),
             ...(hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')
               ? [{ id: 'quotations', label: 'Quotations Studio', count: stats.quotationsCount }]
               : []),
@@ -1321,14 +1475,14 @@ export default function FacilitiesConsole({
                 }}
                 className={`py-3 border-b-2 flex items-center gap-2 transition-colors whitespace-nowrap ${
                   isActive
-                    ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
                     : 'border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
                 }`}
               >
                 <span>{tab.label}</span>
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
                   isActive
-                    ? 'bg-blue-600 text-white font-bold'
+                    ? 'bg-emerald-600 text-white font-bold'
                     : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
                 }`}>
                   {tab.count}
@@ -1341,6 +1495,10 @@ export default function FacilitiesConsole({
 
       {/* 4. Main Body Views */}
       <div className={`${mobileSectionOpen ? 'block' : 'hidden md:block'} md:flex-1 md:overflow-y-auto p-3 sm:p-6 space-y-4`}>
+
+        {consoleTab === 'mail' && canReviewEmail && (
+          <EmailIntakeManager jobs={visibleJobs} onShowToast={onShowToast} onJobsChanged={loadDynamicData} />
+        )}
 
         {/* ================= VIEW 1: JOBS BOARD ================= */}
         {consoleTab === 'jobs' && (
@@ -1388,7 +1546,7 @@ export default function FacilitiesConsole({
                         setEditingJob(null);
                         setShowCreateModal(true);
                       }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-bold shadow-xs transition-colors shrink-0"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold shadow-xs transition-colors shrink-0"
                     >
                       <Plus className="w-4 h-4" />
                       <span>New Work Order</span>
@@ -1484,6 +1642,24 @@ export default function FacilitiesConsole({
                   </select>
                 </div>
               )}
+
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-neutral-100 pt-2 dark:border-neutral-800" aria-label="Filter work orders by status">
+                {quickStatusTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={statusFilter === tab.id}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-colors sm:px-3 ${statusFilter === tab.id
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-neutral-100 text-neutral-600 hover:bg-emerald-50 hover:text-emerald-800 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-200'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${statusFilter === tab.id ? 'bg-white/20 text-white' : 'bg-white/80 text-neutral-500 dark:bg-neutral-900 dark:text-neutral-400'}`}>{tab.count}</span>
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Mobile Job Cards (Android / iOS) */}
@@ -1580,7 +1756,7 @@ export default function FacilitiesConsole({
                               e.stopPropagation();
                               setSelectedJob(j);
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold"
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
                           >
                             View
                           </button>
@@ -1732,7 +1908,7 @@ export default function FacilitiesConsole({
                                   e.stopPropagation();
                                   setSelectedJob(j);
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition-colors shadow-sm"
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors shadow-sm"
                               >
                                 View Details
                               </button>
@@ -1766,7 +1942,7 @@ export default function FacilitiesConsole({
                                 setEditingJob(null);
                                 setShowCreateModal(true);
                               }}
-                              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-2 transition-colors shadow-sm"
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 transition-colors shadow-sm"
                             >
                               <Plus className="w-4 h-4" />
                               <span>Create First Work Order</span>
@@ -1954,7 +2130,7 @@ export default function FacilitiesConsole({
                       Requested by: {j.quotation.requestedBy}
                     </span>
                     <button
-                      onClick={() => setQuotationJob(j)}
+                      onClick={() => { setQuotationDraft(null); setQuotationJob(j); }}
                       className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
                     >
                       Edit Quotation
@@ -2002,6 +2178,7 @@ export default function FacilitiesConsole({
             buildings={buildings}
             complaintCategories={complaintCategories}
             activeRole={activeRole}
+            currentUser={currentUser}
             onUpdateComplaintCategories={handleUpdateComplaintCategories}
             isLoading={isSyncing}
             onShowToast={onShowToast}
@@ -2023,9 +2200,11 @@ export default function FacilitiesConsole({
       {/* Modals */}
       {quotationJob && hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS') && (
         <QuotationModal
+          key={quotationJob.id}
           job={quotationJob}
           activeRole={activeRole}
-          onClose={() => setQuotationJob(null)}
+          initialDraft={quotationDraft}
+          onClose={() => { setQuotationJob(null); setQuotationDraft(null); }}
           onSaveQuotation={handleSaveQuotation}
         />
       )}

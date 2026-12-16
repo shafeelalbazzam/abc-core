@@ -20,6 +20,9 @@ import {
   Shield,
   HelpCircle,
   ArrowLeft,
+  Camera,
+  Loader2,
+  ScanLine,
 } from 'lucide-react';
 import {
   COMMON_AREA_SECTIONS,
@@ -33,7 +36,9 @@ import {
 } from '../../services/facilitiesService';
 import {
   parseWorkOrderNotificationWithAI,
+  parseWorkOrderImageWithAI,
   detectCategoryRule,
+  analyzeSnagPhotoWithAI,
 } from '../../services/aiService';
 
 /**
@@ -233,6 +238,32 @@ export function SearchableCombobox({
   );
 }
 
+const compressWorkOrderImage = async (file) => {
+  if (!file?.type?.startsWith('image/')) throw new Error('Choose an image file to scan.');
+  if (typeof createImageBitmap !== 'function') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read the selected image.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Image scanning is unavailable in this browser.');
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.84);
+  } finally {
+    bitmap.close?.();
+  }
+};
+
 export default function CreateJobModal({
   activeRole,
   currentUser = null,
@@ -370,6 +401,23 @@ export default function CreateJobModal({
   const [parsedDear, setParsedDear] = useState('');
   const [parsedBuildingName, setParsedBuildingName] = useState('');
   const formRef = useRef(null);
+  const scanInputRef = useRef(null);
+  const complaintPhotoInputRef = useRef(null);
+  const [ocrImage, setOcrImage] = useState(null);
+  const [ocrRecognizedText, setOcrRecognizedText] = useState('');
+  const [isParsingOcr, setIsParsingOcr] = useState(false);
+  const [complaintPhotos, setComplaintPhotos] = useState([]);
+  const [isAnalyzingComplaintPhotos, setIsAnalyzingComplaintPhotos] = useState(false);
+  const complaintPhotoUrlsRef = useRef(new Set());
+
+  useEffect(() => () => {
+    if (ocrImage?.previewUrl) URL.revokeObjectURL(ocrImage.previewUrl);
+  }, [ocrImage?.previewUrl]);
+
+  useEffect(() => () => {
+    complaintPhotoUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    complaintPhotoUrlsRef.current.clear();
+  }, []);
 
   useEffect(() => {
     const onVoiceCommand = (e) => {
@@ -377,23 +425,40 @@ export default function CreateJobModal({
       if (!intent) return;
       if (intent.action === 'fill_form' && intent.fields) {
         const f = intent.fields;
-        if (f.priority) setPriority(f.priority);
+        const normalize = (value) => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        const findMatch = (items, value, keys) => {
+          const target = normalize(value);
+          if (!target) return null;
+          const labels = (item) => keys.map((key) => item?.[key]).filter(Boolean).map(normalize);
+          const exact = items.filter((item) => labels(item).some((label) => label === target));
+          if (exact.length === 1) return exact[0];
+          if (exact.length > 1 || target.length < 3) return null;
+          const partial = items.filter((item) => labels(item).some((label) => label.length >= 3 && (label.includes(target) || target.includes(label))));
+          return partial.length === 1 ? partial[0] : null;
+        };
+        if (['Normal', 'Critical', 'Emergency', 'Urgent'].includes(f.priority)) setPriority(f.priority);
         if (f.flatNumber) setFlatNumber(f.flatNumber);
         if (f.floor || f.floorNumber) setFloorNumber(String(f.floor || f.floorNumber));
         if (f.resolutionDays || f.priorityDays) setParsedPriorityDays(Number(f.resolutionDays || f.priorityDays) || null);
+        if (String(f.locationType || '').toLowerCase().includes('common')) setLocationType('Common Area');
+        else if (String(f.locationType || '').toLowerCase().includes('flat')) setLocationType('Flat');
+        if (f.commonAreaSection) setCommonAreaSection(f.commonAreaSection);
+        if (['AMC', 'Contractual', 'Work Order'].includes(f.complaintType)) setContractType(f.complaintType);
+        if (['Client Portal', 'Call Portal', 'Building Security'].includes(f.complaintSource)) setComplaintSource(f.complaintSource);
         if (f.clusterName || f.cluster) {
-          const clusterLabel = String(f.clusterName || f.cluster).toLowerCase();
-          const matchedCluster = clusters.find((cluster) =>
-            [cluster.name, cluster.code].some((label) => String(label || '').toLowerCase().includes(clusterLabel) || clusterLabel.includes(String(label || '').toLowerCase()))
-          );
+          const matchedCluster = findMatch(clusters, f.clusterName || f.cluster, ['name', 'code']);
           if (matchedCluster) setClusterId(matchedCluster.id);
         }
         if (f.buildingName || f.building) {
-          const buildingLabel = String(f.buildingName || f.building).toLowerCase();
-          const matchedBuilding = buildings.find((building) =>
-            (!f.clusterName && !f.cluster || String(building.clusterId) === String(clusters.find((cluster) => [cluster.name, cluster.code].some((label) => String(label || '').toLowerCase().includes(String(f.clusterName || f.cluster).toLowerCase())))?.id)) &&
-            [building.name, building.buildingNumber].some((label) => String(label || '').toLowerCase().includes(buildingLabel) || buildingLabel.includes(String(label || '').toLowerCase()))
-          );
+          const clusterLabel = f.clusterName || f.cluster;
+          const requestedCluster = findMatch(clusters, clusterLabel, ['name', 'code']);
+          const matchedBuilding = clusterLabel && !requestedCluster
+            ? null
+            : findMatch(
+              buildings.filter((building) => !requestedCluster || String(building.clusterId) === String(requestedCluster.id)),
+              f.buildingName || f.building,
+              ['name', 'buildingNumber']
+            );
           if (matchedBuilding) setBuildingId(matchedBuilding.id);
         }
         if (f.clientName) {
@@ -405,33 +470,138 @@ export default function CreateJobModal({
         if (f.servicesDetail) setServicesDetail(f.servicesDetail);
         if (f.contractorNotes) setContractorNotes(f.contractorNotes);
         if (f.specialInstructions) setSpecialInstructions(f.specialInstructions);
+        if (f.jobNo) setManualJobId(f.jobNo);
+        if (f.csrComplaintNo) setParsedCsrNo(f.csrComplaintNo);
+        if (f.loggedDate) setParsedLoggedDate(f.loggedDate);
         if (f.categoryName) {
-          const cat = categories.find((c) =>
-            (c.name || '').toLowerCase().includes(f.categoryName.toLowerCase())
-          );
+          const cat = findMatch(categories, f.categoryName, ['name']);
           if (cat) {
             setCategoryId(cat.id);
-            if (f.problemName && cat.problems?.length) {
-              const prob = cat.problems.find((p) =>
-                (p.name || '').toLowerCase().includes(f.problemName.toLowerCase())
-              );
-              if (prob) setProblemId(prob.id);
-            } else if (cat.problems?.length) {
-              setProblemId(cat.problems[0].id);
+            setCustomCategoryName('');
+            const prob = f.problemName && findMatch(cat.problems || [], f.problemName, ['name']);
+            if (prob) {
+              setProblemId(prob.id);
+              setCustomProblemName('');
+            } else if (f.problemName) {
+              setProblemId('other_custom');
+              setCustomProblemName(f.problemName);
+            } else {
+              setProblemId('');
+            }
+          } else {
+            setCategoryId('other');
+            setCustomCategoryName(f.categoryName);
+            if (f.problemName) {
+              setProblemId('other_custom');
+              setCustomProblemName(f.problemName);
             }
           }
         }
-        onShowToast?.('Voice Assistant filled work order fields.', 'success');
+        if (f.engineerName) {
+          const matchedEngineer = findMatch(engineerSupervisors, f.engineerName, ['name']);
+          if (matchedEngineer) setEngineerId(matchedEngineer.id);
+        }
+        onShowToast?.(
+          intent.source === 'ocr'
+            ? 'Work-order scan filled matching fields. Review them before saving.'
+            : intent.source === 'complaint-photo-ai'
+              ? 'Complaint photo analyzed. Suggested fields are filled; verify them before saving.'
+            : 'Voice Assistant filled work order fields.',
+          'success'
+        );
       } else if (intent.action === 'submit_form') {
         formRef.current?.requestSubmit();
       }
     };
     window.addEventListener('abc_voice_command', onVoiceCommand);
     return () => window.removeEventListener('abc_voice_command', onVoiceCommand);
-  }, [categories, clusters, buildings]);
+  }, [categories, clusters, buildings, engineerSupervisors]);
   const [showPasteParser, setShowPasteParser] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [isParsingPaste, setIsParsingPaste] = useState(false);
+
+  const handleOcrImage = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const previewUrl = URL.createObjectURL(file);
+    setOcrImage({ name: file.name, previewUrl });
+    setOcrRecognizedText('');
+    setIsParsingOcr(true);
+    try {
+      const imageDataUrl = await compressWorkOrderImage(file);
+      const fields = await parseWorkOrderImageWithAI(imageDataUrl, categories);
+      setOcrRecognizedText(fields.recognizedText || '');
+      window.dispatchEvent(new CustomEvent('abc_voice_command', {
+        detail: { action: 'fill_form', source: 'ocr', fields },
+      }));
+    } catch (error) {
+      onShowToast?.(error?.message || 'Could not scan that work-order image.', 'error');
+    } finally {
+      setIsParsingOcr(false);
+    }
+  };
+
+  const handleComplaintPhotos = async (event) => {
+    const files = Array.from(event.target.files || []).filter((file) => file.type.startsWith('image/')).slice(0, 5);
+    event.target.value = '';
+    if (!files.length) return;
+    setIsAnalyzingComplaintPhotos(true);
+    try {
+      const results = await Promise.all(files.map(async (file) => {
+        const dataUrl = await compressWorkOrderImage(file);
+        const diagnosis = await analyzeSnagPhotoWithAI(
+          dataUrl,
+          'complaint',
+          'New work order intake. Suggest complaint category and problem only when supported by visible evidence.',
+          categories,
+        );
+        const previewUrl = URL.createObjectURL(file);
+        complaintPhotoUrlsRef.current.add(previewUrl);
+        return { name: file.name, dataUrl, previewUrl, diagnosis };
+      }));
+      setComplaintPhotos((previous) => [...previous, ...results]);
+      const lead = results.find(({ diagnosis }) =>
+        diagnosis.category && !/^unclear$/i.test(diagnosis.category) && diagnosis.equipmentName && !/^unclear$/i.test(diagnosis.equipmentName)
+      ) || results[0];
+      const visibleNotes = results
+        .map(({ diagnosis }, index) => diagnosis.snagDescription ? `Photo ${index + 1}: ${diagnosis.snagDescription}` : '')
+        .filter(Boolean);
+      const fields = {
+        ...(lead?.diagnosis?.category && !/^unclear$/i.test(lead.diagnosis.category) ? { categoryName: lead.diagnosis.category } : {}),
+        ...(lead?.diagnosis?.equipmentName && !/^unclear$/i.test(lead.diagnosis.equipmentName) ? { problemName: lead.diagnosis.equipmentName } : {}),
+        ...(visibleNotes.length ? { servicesDetail: visibleNotes.join('\n') } : {}),
+        ...(lead?.diagnosis?.priority && ['Normal', 'Urgent', 'Emergency'].includes(lead.diagnosis.priority) ? { priority: lead.diagnosis.priority } : {}),
+      };
+      if (Object.keys(fields).length) {
+        window.dispatchEvent(new CustomEvent('abc_voice_command', {
+          detail: { action: 'fill_form', source: 'complaint-photo-ai', fields },
+        }));
+      } else {
+        onShowToast?.('Photos were attached, but AI could not confidently identify a complaint. Please enter the fields manually.', 'info');
+      }
+    } catch (error) {
+      onShowToast?.(error?.message || 'Could not analyze the complaint photo. You can still fill the work order manually.', 'error');
+    } finally {
+      setIsAnalyzingComplaintPhotos(false);
+    }
+  };
+
+  const removeComplaintPhoto = (index) => {
+    setComplaintPhotos((previous) => {
+      const removed = previous[index];
+      if (removed?.previewUrl) {
+        URL.revokeObjectURL(removed.previewUrl);
+        complaintPhotoUrlsRef.current.delete(removed.previewUrl);
+      }
+      return previous.filter((_, photoIndex) => photoIndex !== index);
+    });
+  };
+
+  const clearOcrImage = () => {
+    setOcrImage(null);
+    setOcrRecognizedText('');
+  };
 
   const handleParseWorkOrder = async () => {
     const raw = pasteText.trim();
@@ -949,7 +1119,7 @@ export default function CreateJobModal({
         scheduledVisitTime,
         specialInstructions: specialInstructions.trim(),
         status: engineerId ? 'ASSIGNED_TO_ENGINEER' : 'NEW',
-        beforePhotos: [],
+        beforePhotos: complaintPhotos.map((photo) => photo.dataUrl),
         afterPhotos: [],
         notes: [`Work order created via Operations Console by ${FACILITY_ROLES[activeRole]?.name || activeRole}`],
         materials: [],
@@ -1018,14 +1188,51 @@ export default function CreateJobModal({
         </div>
         <div className="flex items-center gap-2">
           {!isEditMode && (
-            <button
-              type="button"
-              onClick={() => setShowPasteParser(!showPasteParser)}
-              className="px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-xs font-bold flex items-center gap-1.5 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{showPasteParser ? 'Hide Paste Parser' : 'One-Click Paste Parser'}</span>
-            </button>
+            <>
+              <input
+                ref={scanInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={handleOcrImage}
+              />
+              <button
+                type="button"
+                onClick={() => scanInputRef.current?.click()}
+                disabled={isParsingOcr}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                {isParsingOcr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+                <span>{isParsingOcr ? 'Scanning…' : 'Scan / Upload'}</span>
+              </button>
+              <input
+                ref={complaintPhotoInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                multiple
+                className="hidden"
+                onChange={handleComplaintPhotos}
+              />
+              <button
+                type="button"
+                onClick={() => complaintPhotoInputRef.current?.click()}
+                disabled={isAnalyzingComplaintPhotos}
+                className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                {isAnalyzingComplaintPhotos ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>{isAnalyzingComplaintPhotos ? 'Analyzing…' : 'Complaint Photo AI'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPasteParser(!showPasteParser)}
+                className="px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-xs font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{showPasteParser ? 'Hide Paste Parser' : 'One-Click Paste Parser'}</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -1067,6 +1274,63 @@ export default function CreateJobModal({
               >
                 {isParsingPaste ? 'AI Parsing...' : 'Parse & Auto-Fill Form'}
               </button>
+            </div>
+          </div>
+        )}
+        {!isEditMode && ocrImage && (
+          <div className="p-3 sm:p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <img
+                src={ocrImage.previewUrl}
+                alt="Selected work order scan"
+                className="w-full sm:w-28 h-32 sm:h-20 rounded-lg object-cover border border-emerald-500/20 bg-white"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
+                  {isParsingOcr ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <ScanLine className="w-4 h-4 shrink-0" />}
+                  <span>{isParsingOcr ? 'Reading work order…' : 'Work order scan ready'}</span>
+                </div>
+                <p className="mt-1 text-neutral-600 dark:text-neutral-300 break-all">{ocrImage.name}</p>
+                <p className="mt-1 text-neutral-500 dark:text-neutral-400">
+                  Readable values are filled into the form below. Check every field and select the correct database options before saving.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={clearOcrImage}
+                disabled={isParsingOcr}
+                className="self-start sm:self-center px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 font-medium disabled:opacity-50"
+              >
+                Clear scan
+              </button>
+            </div>
+            {ocrRecognizedText && (
+              <details className="text-neutral-600 dark:text-neutral-300">
+                <summary className="cursor-pointer font-semibold">Show recognized text</summary>
+                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-white/80 dark:bg-neutral-950/70 p-3 text-[11px] font-mono">{ocrRecognizedText}</pre>
+              </details>
+            )}
+          </div>
+        )}
+        {!isEditMode && complaintPhotos.length > 0 && (
+          <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-violet-800 dark:text-violet-300">Complaint photos ({complaintPhotos.length})</h3>
+                <p className="mt-1 text-[11px] text-neutral-600 dark:text-neutral-400">AI suggestions are filled into the form. Review the category, problem and description before saving.</p>
+              </div>
+              {isAnalyzingComplaintPhotos && <Loader2 className="h-4 w-4 animate-spin text-violet-600" />}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {complaintPhotos.map((photo, index) => (
+                <div key={`${photo.name}-${index}`} className="relative overflow-hidden rounded-lg border border-violet-500/20 bg-white dark:bg-neutral-900">
+                  <img src={photo.previewUrl} alt={photo.name} className="h-24 w-full object-cover" />
+                  <div className="truncate p-1.5 text-[10px] text-neutral-600 dark:text-neutral-300" title={photo.name}>{photo.name}</div>
+                  <button type="button" onClick={() => removeComplaintPhoto(index)} className="absolute right-1 top-1 rounded-full bg-neutral-950/75 p-1 text-white" aria-label={`Remove ${photo.name}`}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         )}

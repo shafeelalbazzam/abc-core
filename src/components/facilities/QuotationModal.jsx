@@ -13,30 +13,33 @@ import { FACILITY_ROLES } from '../../services/facilitiesService';
 export default function QuotationModal({
   job,
   activeRole,
+  initialDraft = null,
   onClose,
   onSaveQuotation,
 }) {
   const existingQuot = job.quotation || {};
 
   const [description, setDescription] = useState(
-    existingQuot.description || `Materials & Technical Labour for ${job.problemName} at ${job.building}`
+    initialDraft?.description || existingQuot.description || `Quotation scope for ${job.problemName || job.servicesDetail || 'maintenance work'} at ${job.building || 'property'}`
   );
   const [items, setItems] = useState(
-    existingQuot.items && existingQuot.items.length > 0
+    initialDraft?.items?.length
+      ? initialDraft.items
+      : existingQuot.items && existingQuot.items.length > 0
       ? existingQuot.items
       : [
           {
-            description: `${job.problemName} replacement part`,
+            description: `${job.problemName || job.servicesDetail || 'Inspection and rectification'} materials`,
             quantity: 1,
-            unitPrice: 280,
-            labourCharges: 150,
+            unitPrice: 0,
+            labourCharges: 0,
             vatRate: 0.05,
-            total: (280 + 150) * 1.05,
+            total: 0,
           },
         ]
   );
 
-  const [remarks, setRemarks] = useState(existingQuot.approvalRemarks || '');
+  const [remarks, setRemarks] = useState(initialDraft?.approvalRemarks || existingQuot.approvalRemarks || '');
 
   const handleItemChange = (index, field, value) => {
     const updated = [...items];
@@ -57,10 +60,10 @@ export default function QuotationModal({
       {
         description: '',
         quantity: 1,
-        unitPrice: 100,
-        labourCharges: 50,
+        unitPrice: 0,
+        labourCharges: 0,
         vatRate: 0.05,
-        total: 157.5,
+        total: 0,
       },
     ]);
   };
@@ -153,6 +156,9 @@ export default function QuotationModal({
 
           {/* Line items table */}
           <div>
+            <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              AI can suggest the scope, but it does not set prices. Enter verified material and labour rates before submitting this quotation.
+            </div>
             <div className="flex items-center justify-between mb-2">
               <label className="font-mono text-neutral-500 dark:text-neutral-400 font-bold">
                 Bill of Quantities & Labour Breakdown:

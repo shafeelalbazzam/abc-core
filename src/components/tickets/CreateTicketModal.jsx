@@ -15,13 +15,17 @@ import {
   Paperclip,
   CheckCircle2,
   Link as LinkIcon,
-  Shield
+  Shield,
+  Loader2,
+  Sparkles,
 } from 'lucide-react';
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
+import { analyzeIncidentImageWithAI } from '../../services/aiService';
 
 export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, currentUser, teamMembers = [], initialData = null }) {
   const { isAlerting, handleBackdropClick } = useWindowsModalAlert();
   const fileInputRef = useRef(null);
+  const manuallyEditedFieldsRef = useRef(new Set());
 
   const [formData, setFormData] = useState({
     subject: '',
@@ -38,6 +42,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
   const [urlInput, setUrlInput] = useState('');
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
   const ticketFormRef = useRef(null);
 
   useEffect(() => {
@@ -123,6 +128,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
       });
       setUrlInput('');
       setShowUrlInput(false);
+      manuallyEditedFieldsRef.current = new Set();
     }
   }, [isOpen, currentUser, initialData]);
 
@@ -135,14 +141,15 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
       const isImg = file.type.startsWith('image/');
       const reader = new FileReader();
 
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
+        const dataUrl = e.target.result;
         const newAttachment = {
           id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
           name: file.name,
           size: `${(file.size / 1024).toFixed(1)} KB`,
           type: file.type || 'application/octet-stream',
           isImage: isImg,
-          url: e.target.result,
+          url: dataUrl,
           uploadedAt: 'Just now'
         };
 
@@ -150,6 +157,39 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
           ...prev,
           attachments: [...prev.attachments, newAttachment]
         }));
+
+        if (isImg) {
+          setIsAnalyzingImage(true);
+          try {
+            const suggested = await analyzeIncidentImageWithAI(dataUrl);
+            const validCategories = ['Software', 'Network', 'Mail', 'Hardware', 'Other'];
+            const normalizedCategory = validCategories.find((category) => category.toLowerCase() === suggested.category.toLowerCase());
+            const priorities = ['Low', 'Medium', 'High', 'Urgent'];
+            const normalizedPriority = priorities.find((priority) => priority.toLowerCase() === suggested.priority.toLowerCase());
+            setFormData((previous) => ({
+              ...previous,
+              ...(!manuallyEditedFieldsRef.current.has('subject') && !previous.subject.trim() && suggested.subject
+                ? { subject: suggested.subject }
+                : {}),
+              ...(!manuallyEditedFieldsRef.current.has('description') && !previous.description.trim() && suggested.description
+                ? { description: suggested.description }
+                : {}),
+              ...(!manuallyEditedFieldsRef.current.has('category') && normalizedCategory
+                ? { category: normalizedCategory }
+                : {}),
+              ...(!manuallyEditedFieldsRef.current.has('priority') && normalizedPriority
+                ? { priority: normalizedPriority }
+                : {}),
+            }));
+            if (!suggested.subject && !suggested.description) {
+              showAppToast('Image attached. AI could not find readable incident details, so please enter them manually.');
+            }
+          } catch (error) {
+            showAppToast(error?.message || 'Image attached, but AI could not analyze it. You can enter the incident details manually.');
+          } finally {
+            setIsAnalyzingImage(false);
+          }
+        }
       };
 
       if (isImg) {
@@ -227,13 +267,13 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
   return (
     <div
       onClick={handleBackdropClick}
-      className="fixed inset-0 z-50 bg-black/60 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 select-none"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-0 select-none backdrop-blur-xs dark:bg-black/75 sm:items-center sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`bg-white dark:bg-neutral-950 w-full max-w-2xl rounded-lg shadow-2xl border transition-all duration-150 flex flex-col overflow-hidden text-neutral-900 dark:text-neutral-200 ${isAlerting
+        className={`flex h-[100dvh] w-full max-w-2xl flex-col overflow-hidden border bg-white text-neutral-900 shadow-2xl transition-all duration-150 dark:bg-neutral-950 dark:text-neutral-200 sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:rounded-xl ${isAlerting
           ? 'animate-windows-shake border-amber-500 dark:border-amber-400 ring-4 ring-amber-500/30'
-          : 'border-neutral-200 dark:border-neutral-800'
+          : 'border-neutral-200 dark:border-neutral-800 sm:rounded-lg'
           }`}
       >
         {/* Windows Dialog Attention Warning when clicking outside */}
@@ -245,7 +285,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
         )}
 
         {/* Header */}
-        <div className="px-4 sm:px-6 py-4 bg-neutral-50 dark:bg-neutral-900/80 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-4 pb-3 pt-safe dark:border-neutral-800 dark:bg-neutral-900/80 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded bg-emerald-600 text-white flex items-center justify-center">
               <Plus className="w-5 h-5" />
@@ -269,7 +309,7 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
         </div>
 
         {/* Form Body */}
-        <form ref={ticketFormRef} onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-sm overflow-y-auto max-h-[75vh]">
+        <form ref={ticketFormRef} onSubmit={handleSubmit} className="mobile-incident-form flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-sm sm:p-6">
           {/* Requester Info */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
@@ -334,7 +374,10 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
               type="text"
               required
               value={formData.subject}
-              onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
+              onChange={(e) => {
+                manuallyEditedFieldsRef.current.add('subject');
+                setFormData({ ...formData, subject: e.target.value });
+              }}
               placeholder="e.g. Outlook authentication loop on exchange server"
               className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 font-medium"
             />
@@ -348,7 +391,10 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
               </label>
               <select
                 value={formData.category}
-                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                onChange={(e) => {
+                  manuallyEditedFieldsRef.current.add('category');
+                  setFormData({ ...formData, category: e.target.value });
+                }}
                 className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700"
               >
 
@@ -366,7 +412,10 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
               </label>
               <select
                 value={formData.priority}
-                onChange={(e) => setFormData({ ...formData, priority: e.target.value })}
+                onChange={(e) => {
+                  manuallyEditedFieldsRef.current.add('priority');
+                  setFormData({ ...formData, priority: e.target.value });
+                }}
                 className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700"
               >
                 <option value="Low">Low — Routine enquiry</option>
@@ -411,7 +460,10 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
               required
               rows={4}
               value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              onChange={(e) => {
+                manuallyEditedFieldsRef.current.add('description');
+                setFormData({ ...formData, description: e.target.value });
+              }}
               placeholder="Provide exact error codes, stack traces, URL endpoints, or steps to reproduce..."
               className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 leading-relaxed font-sans"
             />
@@ -424,6 +476,13 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
                 <Paperclip className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Upload Files, Screenshots & Photos ({formData.attachments.length})</span>
               </label>
+
+              {isAnalyzingImage && (
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-violet-700 dark:text-violet-300" role="status" aria-live="polite">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>AI is reading the uploaded screenshot and suggesting incident fields…</span>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -483,6 +542,10 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
               <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 mt-0.5">
                 PNG, JPG, WebP, PDF, LOG, JSON up to 25 MB
               </div>
+              <div className="mt-1 flex items-center justify-center gap-1 text-[10px] text-neutral-500 dark:text-neutral-400">
+                <Sparkles className="h-3 w-3 text-violet-500" />
+                Image uploads are analyzed for suggested subject, category and error details. Review before submitting.
+              </div>
             </div>
 
             {/* Attachment Preview Chips */}
@@ -536,17 +599,17 @@ export default function CreateTicketModal({ isOpen, onClose, onCreateTicket, cur
           </div>
 
           {/* Actions */}
-          <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-end gap-3">
+          <div className="sticky bottom-0 -mx-4 -mb-4 mt-auto flex shrink-0 items-center justify-end gap-2 border-t border-neutral-200 bg-white/95 px-4 pb-safe pt-3 backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-900 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded text-xs font-semibold border border-neutral-300 dark:border-neutral-800 transition-colors"
+              className="min-h-11 px-4 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-900 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs font-semibold border border-neutral-300 dark:border-neutral-800 transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold transition-colors flex items-center gap-2 shadow-xs"
+              className="min-h-11 px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 shadow-xs"
             >
               <Send className="w-3.5 h-3.5" />
               <span>Submit Ticket to Queue</span>

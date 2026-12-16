@@ -305,13 +305,14 @@ CREATE TABLE IF NOT EXISTS public.tickets (id TEXT PRIMARY KEY DEFAULT gen_rando
 CREATE TABLE IF NOT EXISTS public.services (id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text, title TEXT NOT NULL, category TEXT DEFAULT 'Engineering', badge TEXT, tagline TEXT, description TEXT, image TEXT, images JSONB DEFAULT '[]'::jsonb, subcategories JSONB DEFAULT '[]'::jsonb, deliverables JSONB DEFAULT '[]'::jsonb, icon TEXT DEFAULT 'Wrench', status TEXT DEFAULT 'Active', active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS public.careers (id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text, title TEXT NOT NULL, department TEXT NOT NULL, location TEXT DEFAULT 'Abu Dhabi / Dubai, UAE', type TEXT DEFAULT 'Full Time', experience TEXT DEFAULT '3+ Years', qualification TEXT DEFAULT 'Degree / Diploma in relevant field', description TEXT, responsibilities JSONB DEFAULT '[]'::jsonb, requirements JSONB DEFAULT '[]'::jsonb, active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS public.trusted_partners (id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text, name TEXT NOT NULL, logo TEXT, website_url TEXT, description TEXT, active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW());
-CREATE TABLE IF NOT EXISTS public.team_members (id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password TEXT DEFAULT 'password123', role TEXT DEFAULT 'IT Support Lead', department TEXT DEFAULT 'IT Department', status TEXT DEFAULT 'Active', phone TEXT, avatar TEXT, tickets_assigned INTEGER DEFAULT 0, last_active TEXT DEFAULT 'Just now', created_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS public.team_members (id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text, auth_user_id UUID UNIQUE REFERENCES auth.users(id) ON DELETE SET NULL, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, role TEXT DEFAULT 'IT Support Lead', department TEXT DEFAULT 'IT Department', status TEXT DEFAULT 'Active', phone TEXT, avatar TEXT, tickets_assigned INTEGER DEFAULT 0, last_active TEXT DEFAULT 'Just now', created_at TIMESTAMPTZ DEFAULT NOW());
 
 ALTER TABLE public.tickets ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.services ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.careers ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.trusted_partners ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.team_members ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
+ALTER TABLE public.team_members ADD COLUMN IF NOT EXISTS auth_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL;
 ALTER TABLE public.tickets ADD COLUMN IF NOT EXISTS unread BOOLEAN DEFAULT false;
 ALTER TABLE public.services ADD COLUMN IF NOT EXISTS tagline TEXT;
 ALTER TABLE public.services ADD COLUMN IF NOT EXISTS images JSONB DEFAULT '[]'::jsonb;
@@ -373,10 +374,33 @@ DROP POLICY IF EXISTS "Public Read Team" ON public.team_members;
 DROP POLICY IF EXISTS "Public Insert Team" ON public.team_members;
 DROP POLICY IF EXISTS "Public Update Team" ON public.team_members;
 DROP POLICY IF EXISTS "Public Delete Team" ON public.team_members;
-CREATE POLICY "Public Read Team" ON public.team_members FOR SELECT USING (true);
-CREATE POLICY "Public Insert Team" ON public.team_members FOR INSERT WITH CHECK (true);
-CREATE POLICY "Public Update Team" ON public.team_members FOR UPDATE USING (true);
-CREATE POLICY "Public Delete Team" ON public.team_members FOR DELETE USING (true);
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated;
+CREATE OR REPLACE FUNCTION private.current_staff_role()
+RETURNS TEXT LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = '' AS $function$
+  SELECT CASE
+    WHEN pg_catalog.lower(pg_catalog.btrim(tm.role)) IN ('admin', 'administrator', 'staff director', 'super admin', 'system administrator')
+      OR pg_catalog.lower(pg_catalog.btrim(tm.department)) = 'admin'
+      OR pg_catalog.lower(tm.email) LIKE 'admin@%'
+    THEN 'admin'
+    ELSE pg_catalog.lower(pg_catalog.btrim(tm.role))
+  END
+  FROM public.team_members AS tm
+  WHERE tm.auth_user_id = auth.uid()
+    AND pg_catalog.lower(pg_catalog.btrim(COALESCE(tm.status, 'active'))) = 'active'
+  LIMIT 1
+$function$;
+REVOKE ALL ON FUNCTION private.current_staff_role() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.current_staff_role() TO authenticated;
+DROP POLICY IF EXISTS "Authenticated Staff Read Team" ON public.team_members;
+DROP POLICY IF EXISTS "Authenticated Admin Insert Team" ON public.team_members;
+DROP POLICY IF EXISTS "Authenticated Admin Update Team" ON public.team_members;
+DROP POLICY IF EXISTS "Authenticated Admin Delete Team" ON public.team_members;
+CREATE POLICY "Authenticated Staff Read Team" ON public.team_members FOR SELECT TO authenticated USING (private.current_staff_role() IS NOT NULL);
+CREATE POLICY "Authenticated Admin Insert Team" ON public.team_members FOR INSERT TO authenticated WITH CHECK (private.current_staff_role() IN ('admin', 'administrator', 'staff director', 'super admin', 'system administrator'));
+CREATE POLICY "Authenticated Admin Update Team" ON public.team_members FOR UPDATE TO authenticated USING (private.current_staff_role() IN ('admin', 'administrator', 'staff director', 'super admin', 'system administrator')) WITH CHECK (private.current_staff_role() IN ('admin', 'administrator', 'staff director', 'super admin', 'system administrator'));
+CREATE POLICY "Authenticated Admin Delete Team" ON public.team_members FOR DELETE TO authenticated USING (private.current_staff_role() IN ('admin', 'administrator', 'staff director', 'super admin', 'system administrator'));
 
 ALTER TABLE public.tickets REPLICA IDENTITY FULL;
 
@@ -898,7 +922,7 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
 2. services (Website CMS Services & Solutions)
 3. careers (Website CMS Job Openings)
 4. trusted_partners (Website CMS Partners & Group Entities)
-5. team_members (Staff Directory & Credentials)
+5. team_members (Staff Directory; authentication handled by Supabase Auth)
 
 -- File saved in project root: supabase-schema.sql`}
               </pre>

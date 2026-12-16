@@ -184,8 +184,16 @@ export default function TicketManagement({
     { id: 'Open', label: 'Open' },
     { id: 'In Progress', label: 'In Progress' },
     { id: 'Waiting on Customer', label: 'Waiting' },
-    { id: 'Resolved', label: 'Resolved' }
+    { id: 'Resolved', label: 'Closed' }
   ];
+
+  const getStatusCount = (statusId) => {
+    if (statusId === 'All') return tickets.length;
+    if (statusId === 'Waiting' || statusId === 'Waiting on Customer') {
+      return tickets.filter((ticket) => ['Waiting', 'Waiting on Customer'].includes(ticket.status)).length;
+    }
+    return tickets.filter((ticket) => ticket.status === statusId).length;
+  };
 
   const dateOptions = [
     { id: 'all', label: 'All Dates' },
@@ -601,6 +609,26 @@ export default function TicketManagement({
             )}
           </div>
 
+          <div className="-mx-3.5 flex gap-1.5 overflow-x-auto px-3.5 pb-0.5 no-scrollbar md:hidden" role="group" aria-label="Filter incidents by status">
+            {statuses.map((status) => (
+              <button
+                key={status.id}
+                type="button"
+                aria-pressed={selectedStatus === status.id}
+                onClick={() => setSelectedStatus(status.id)}
+                className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${selectedStatus === status.id
+                  ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                  : 'border-neutral-200 bg-white text-neutral-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300'
+                  }`}
+              >
+                <span>{status.label}</span>
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${selectedStatus === status.id ? 'bg-white/20' : 'bg-neutral-100 dark:bg-neutral-800'}`}>
+                  {getStatusCount(status.id)}
+                </span>
+              </button>
+            ))}
+          </div>
+
           {/* Active Filter Chips / Summary Bar */}
           {activeFiltersCount > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-mono animate-in fade-in duration-100">
@@ -646,14 +674,16 @@ export default function TicketManagement({
         </div>
 
         {/* Scrollable Ticket List - Gmail-style Read / Unread UI */}
-        <div className="flex-1 overflow-y-auto divide-y divide-neutral-200 dark:divide-neutral-800/80">
+        <div className="flex-1 space-y-2 overflow-y-auto p-2.5 sm:p-3">
           {sortedTickets.map((ticket) => {
             const isSelected = activeTicket?.id === ticket.id;
             const isUnread = ticket.isUnread;
 
             return (
-              <div
+              <button
+                type="button"
                 key={ticket.id}
+                aria-pressed={isSelected}
                 onClick={() => {
                   setSelectedTicketId(ticket.id);
                   setShowMobileDetail(true);
@@ -661,11 +691,11 @@ export default function TicketManagement({
                     onToggleReadTicket(ticket.id, false);
                   }
                 }}
-                className={`p-3.5 cursor-pointer transition-all border-l-4 group relative ${isSelected
-                  ? 'border-emerald-500 bg-emerald-50/80 dark:bg-neutral-800/90 text-neutral-900 dark:text-white shadow-2xs'
+                className={`relative block w-full rounded-xl border p-3.5 text-left transition-all group ${isSelected
+                  ? 'border-emerald-400 bg-emerald-50/80 text-neutral-900 shadow-sm dark:border-emerald-700 dark:bg-emerald-950/30 dark:text-white'
                   : isUnread
-                    ? 'border-blue-500 dark:border-blue-400 bg-blue-50/50 dark:bg-neutral-900/90 hover:bg-blue-50/80 dark:hover:bg-neutral-800/80 text-neutral-950 dark:text-white shadow-2xs'
-                    : 'border-transparent bg-white dark:bg-neutral-950/70 hover:bg-neutral-50 dark:hover:bg-neutral-900/50 text-neutral-600 dark:text-neutral-400 font-normal'
+                    ? 'border-blue-200 bg-blue-50/50 text-neutral-950 shadow-sm hover:bg-blue-50 dark:border-blue-900 dark:bg-neutral-900 dark:text-white'
+                    : 'border-neutral-200 bg-white text-neutral-700 shadow-sm hover:border-neutral-300 hover:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-900'
                   }`}
               >
                 {/* Top Row: Unread Indicator + ID + Status + Quick Envelope Toggle */}
@@ -688,7 +718,7 @@ export default function TicketManagement({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold ${getStatusBadge(ticket.status)}`}>
+                    <span className={`max-w-[112px] truncate px-2 py-0.5 rounded-full border text-[10px] font-semibold ${getStatusBadge(ticket.status)}`}>
                       {ticket.status}
                     </span>
 
@@ -697,31 +727,32 @@ export default function TicketManagement({
                 </div>
 
                 {/* Subject Line - Bold when unread like Gmail */}
-                <h4
-                  className={`text-sm line-clamp-1 mb-1 ${isUnread
-                    ? 'font-bold text-neutral-950 dark:text-white tracking-tight'
-                    : 'font-normal text-neutral-700 dark:text-neutral-300'
-                    }`}
-                >
+                <h4 className={`mb-1 line-clamp-2 pr-5 text-sm leading-snug ${isUnread ? 'font-bold tracking-tight text-neutral-950 dark:text-white' : 'font-semibold text-neutral-800 dark:text-neutral-200'}`}>
                   {ticket.subject}
                 </h4>
 
                 {/* Bottom Row - Requester & WhatsApp-style Time */}
-                <div className="flex items-center justify-between text-xs font-mono">
-                  <span className={`truncate max-w-[210px] ${isUnread ? 'font-semibold text-neutral-900 dark:text-neutral-200' : 'text-neutral-500 dark:text-neutral-400'}`}>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className={`min-w-0 truncate ${isUnread ? 'font-semibold text-neutral-900 dark:text-neutral-200' : 'text-neutral-500 dark:text-neutral-400'}`}>
                     {(ticket.requester?.name || (typeof ticket.requester === 'string' ? ticket.requester : 'Staff Member'))} • {ticket.category}
                   </span>
-                  <span className={`shrink-0 ${isUnread ? 'font-bold text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'}`}>
+                  <span className={`flex shrink-0 items-center gap-1 ${isUnread ? 'font-bold text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'}`}>
+                    <Calendar className="h-3 w-3" />
                     {formatWhatsAppListTimestamp(ticket.updated_at || ticket.created_at || ticket.updatedAt, ticket.created_at)}
                   </span>
                 </div>
-              </div>
+                <ChevronRight className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400 md:hidden" />
+              </button>
             );
           })}
 
           {sortedTickets.length === 0 && (
-            <div className="p-8 text-center text-sm text-neutral-500 font-mono">
-              No incidents match the active search or filter criteria.
+            <div className="flex min-h-56 flex-col items-center justify-center rounded-xl border border-dashed border-neutral-200 bg-white px-5 text-center dark:border-neutral-800 dark:bg-neutral-950">
+              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400">
+                <Search className="h-6 w-6" />
+              </div>
+              <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">No incidents found</p>
+              <p className="mt-1 max-w-xs text-xs text-neutral-500">Try another status, search term, or filter.</p>
             </div>
           )}
         </div>

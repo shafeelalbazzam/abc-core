@@ -36,6 +36,14 @@ const DEFAULT_METRICS = {
   lastWebsiteDeploy: 'Never',
 };
 
+const withoutLegacyPassword = (member) => {
+  if (!member || typeof member !== 'object') return member;
+  const sanitized = { ...member };
+  delete sanitized.password;
+  delete sanitized.confirmPassword;
+  return sanitized;
+};
+
 
 
 
@@ -64,7 +72,7 @@ import {
 } from './services/supabaseService';
 
 export default function App() {
-  // Authentication State
+  // Authentication State (Direct Staff Directory session — no Supabase Auth)
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       const saved = localStorage.getItem('abc_current_user');
@@ -73,6 +81,7 @@ export default function App() {
       return null;
     }
   });
+  const [authMessage, setAuthMessage] = useState('');
 
   const appAccessRole = getAppAccessRole(currentUser);
   const isITDept = (user) => ['ADMIN', 'IT'].includes(getAppAccessRole(user));
@@ -115,7 +124,7 @@ export default function App() {
       const saved = localStorage.getItem('abc_team_members');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(withoutLegacyPassword);
       }
       return [
         {
@@ -127,7 +136,6 @@ export default function App() {
           status: 'Active',
           phone: '+971 4 123 4567',
           avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
-          password: 'password123',
           ticketsAssigned: 3,
           lastActive: 'Just now'
         },
@@ -140,7 +148,6 @@ export default function App() {
           status: 'Active',
           phone: '+971 4 234 5678',
           avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=100&h=100&fit=crop&crop=faces',
-          password: 'password123',
           ticketsAssigned: 5,
           lastActive: '5m ago'
         },
@@ -153,7 +160,6 @@ export default function App() {
           status: 'Active',
           phone: '+971 4 345 6789',
           avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=100&h=100&fit=crop&crop=faces',
-          password: 'password123',
           ticketsAssigned: 2,
           lastActive: '20m ago'
         },
@@ -166,7 +172,6 @@ export default function App() {
           status: 'Active',
           phone: '+971 4 456 7890',
           avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&h=100&fit=crop&crop=faces',
-          password: 'password123',
           ticketsAssigned: 1,
           lastActive: '1h ago'
         },
@@ -179,7 +184,6 @@ export default function App() {
           status: 'Active',
           phone: '+971 4 567 8901',
           avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=100&h=100&fit=crop&crop=faces',
-          password: 'password123',
           ticketsAssigned: 0,
           lastActive: '2h ago'
         }
@@ -192,7 +196,7 @@ export default function App() {
   // Persist team members to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem('abc_team_members', JSON.stringify(teamMembers));
+      localStorage.setItem('abc_team_members', JSON.stringify(teamMembers.map(withoutLegacyPassword)));
     } catch { }
   }, [teamMembers]);
 
@@ -201,7 +205,8 @@ export default function App() {
     const handleStorageTeam = (e) => {
       if (e.key === 'abc_team_members' && e.newValue) {
         try {
-          setTeamMembers(JSON.parse(e.newValue));
+          const storedMembers = JSON.parse(e.newValue);
+          setTeamMembers(Array.isArray(storedMembers) ? storedMembers.map(withoutLegacyPassword) : []);
         } catch { }
       }
     };
@@ -533,6 +538,7 @@ export default function App() {
   // Auth Handlers
   const handleLogin = (user) => {
     setCurrentUser(user);
+    setAuthMessage('');
     try {
       localStorage.setItem('abc_current_user', JSON.stringify(user));
     } catch { }
@@ -1253,11 +1259,13 @@ export default function App() {
     }, 2500);
   };
 
-  // If not logged in, show Login Screen with Toast Notification Bar
   if (!currentUser) {
     return (
       <>
-        <LoginScreen onLogin={handleLogin} teamMembers={teamMembers} />
+        <LoginScreen
+          onLogin={handleLogin}
+          sessionError={authMessage}
+        />
         <WellnessBreakReminder />
         <NotificationToast toast={toast} onClose={() => setToast(null)} />
       </>
@@ -1622,7 +1630,7 @@ export default function App() {
             setIsCreateTicketOpen(true);
             return;
           }
-          if (['open_create_job', 'create_work_order', 'facilities_export_snag', 'open_job', 'edit_job', 'delete_job', 'open_create_client', 'open_create_cluster', 'open_create_building', 'open_create_unit', 'open_create_category'].includes(intent.action)) {
+          if (['open_create_job', 'create_work_order', 'facilities_export_snag', 'open_job', 'query_work_order', 'query_work_orders', 'prepare_quotation', 'edit_job', 'delete_job', 'open_create_client', 'open_create_cluster', 'open_create_building', 'open_create_unit', 'open_create_category'].includes(intent.action)) {
             setActiveTab('facilities');
             setTimeout(() => {
               window.dispatchEvent(new CustomEvent('abc_voice_command', { detail: intent }));

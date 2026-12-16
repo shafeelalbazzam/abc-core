@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { playAlertSound } from '../../utils/alertSound';
 import { getProfileAvatar, handleProfileAvatarError } from '../../utils/defaultAvatar';
+import { getAppAccessRole } from '../../utils/appAccess';
 
 export default function Header({
   activeTab,
@@ -174,6 +175,21 @@ export default function Header({
 
   const unreadCount = userNotifications.filter((n) => !isReadByCurrentUser(n)).length;
   const hasUrgentUnread = userNotifications.some((n) => !isReadByCurrentUser(n) && n.priority === 'Urgent');
+  const appAccessRole = getAppAccessRole(currentUser);
+  const facilityRoleLabels = {
+    FACILITIES_MANAGER: 'Facilities Operations Manager',
+    COORDINATOR: 'Job Coordinator',
+    ENGINEER: /supervisor/i.test([currentUser?.roleTitle, currentUser?.title, currentUser?.role].filter(Boolean).join(' ')) ? 'Site Supervisor' : 'Site Engineer',
+    TECHNICIAN: 'Technician',
+  };
+  const facilitiesWorkspace = activeTab === 'facilities' || Boolean(facilityRoleLabels[appAccessRole]);
+  const profileRoleLabel = facilityRoleLabels[appAccessRole] || (currentUser?.role === 'admin'
+    ? 'Super Admin'
+    : isITDept(currentUser) || currentUser?.role === 'it_support'
+      ? 'IT Department (Full Access)'
+      : currentUser?.role === 'cms_editor'
+        ? 'CMS Editor'
+        : 'Employee');
 
   const formatTimeAgo = (timestamp) => {
     if (!timestamp) return 'Just now';
@@ -239,18 +255,22 @@ export default function Header({
       case 'dashboard':
         return {
           title: 'Dashboard',
-          subtitle: 'Centralized telemetry across software microservices, SLA metrics & support queue',
+          subtitle: facilitiesWorkspace
+            ? `${profileRoleLabel} · live work order operations`
+            : 'Centralized telemetry across software microservices, SLA metrics & support queue',
         };
       case 'facilities':
         return {
           title: 'Facilities & Field Engineering Operations Console',
           subtitle: 'Work order dispatch, site diagnostics, multi-tier approvals & commercial quotation studio',
         };
-      case 'tickets':
+      case 'tickets': {
+        const isIncidentQueueUser = ['ADMIN', 'IT'].includes(getAppAccessRole(currentUser));
         return {
-          title: currentUser?.role === 'employee' && !isITDept(currentUser) ? 'My Requests' : 'Incident Triage & Diagnostics',
-          subtitle: currentUser?.role === 'employee' && !isITDept(currentUser) ? 'Track live resolution milestones for your requests' : 'Manage software incidents, engineer assignments, and resolution runbooks',
+          title: isIncidentQueueUser ? 'Incident Triage & Diagnostics' : 'My Requests',
+          subtitle: isIncidentQueueUser ? 'Manage incident assignments and resolution progress' : 'Track progress on your submitted and assigned incidents',
         };
+      }
       case 'cms':
         return {
           title: 'Website CMS Studio',
@@ -307,6 +327,29 @@ export default function Header({
 
       {/* Action Buttons & Profile */}
       <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+        {onOpenQuickSearch && (
+          <>
+            <button
+              type="button"
+              onClick={onOpenQuickSearch}
+              aria-label="Search work orders, incidents, and staff"
+              title="Search work orders, incidents, and staff"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-emerald-50 hover:text-emerald-700 dark:text-neutral-400 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300 xl:hidden"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenQuickSearch}
+              className="hidden h-9 w-60 items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 text-left text-xs text-neutral-500 transition-colors hover:border-emerald-300 hover:bg-white dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-emerald-800 dark:hover:bg-neutral-900 xl:flex"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">Search work orders, incidents, staff</span>
+              <kbd className="shrink-0 rounded border border-neutral-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-neutral-400 dark:border-neutral-700 dark:bg-neutral-800">Ctrl K</kbd>
+            </button>
+          </>
+        )}
+
         {/* Full-screen invisible backdrop when any dropdown is open to ensure clicking anywhere dismisses it */}
         {(showNotifications || showUserMenu) && (
           <div
@@ -329,7 +372,7 @@ export default function Header({
                 playAlertSound(hasUrgentUnread ? 'warning' : 'info');
               }
             }}
-            className={`p-2 rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors relative ${unreadCount > 0 ? 'ring-2 ring-blue-500/40 animate-pulse' : ''
+            className={`p-2 rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors relative ${unreadCount > 0 ? `${facilitiesWorkspace ? 'ring-2 ring-emerald-500/40' : 'ring-2 ring-blue-500/40'} animate-pulse` : ''
               }`}
             title="System Alerts & Incident Feed"
           >
@@ -348,13 +391,13 @@ export default function Header({
 
           {showNotifications && (
             <div className={`absolute right-0 mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border ${unreadCount > 0
-              ? 'border-blue-500 dark:border-blue-400 animate-alert-blink'
+              ? facilitiesWorkspace ? 'border-emerald-500 dark:border-emerald-400 animate-alert-blink-emerald' : 'border-blue-500 dark:border-blue-400 animate-alert-blink'
               : 'border-neutral-200 dark:border-neutral-800'
               } p-3.5 z-50 text-xs font-sans space-y-3`}>
               {/* Header */}
               <div className="flex items-center justify-between pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
                 <div className="flex items-center gap-2">
-                  <div className="p-1 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                  <div className={`p-1 rounded-md ${facilitiesWorkspace ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'}`}>
                     <Bell className="w-3.5 h-3.5" />
                   </div>
                   <div>
@@ -374,7 +417,7 @@ export default function Header({
                         e.stopPropagation();
                         onMarkAllNotificationsRead?.();
                       }}
-                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 font-medium transition-colors flex items-center gap-1"
+                      className={`text-[11px] font-medium transition-colors flex items-center gap-1 ${facilitiesWorkspace ? 'text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200' : 'text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300'}`}
                       title="Mark all as read"
                     >
                       <CheckCheck className="w-3.5 h-3.5" />
@@ -429,7 +472,9 @@ export default function Header({
                         }}
                         className={`p-2.5 rounded-lg border transition-all cursor-pointer flex gap-2.5 items-start ${isRead
                           ? 'bg-neutral-50/60 dark:bg-neutral-950/40 border-neutral-200/60 dark:border-neutral-800/60 opacity-80 hover:opacity-100'
-                          : 'bg-white dark:bg-neutral-900 border-blue-200/80 dark:border-blue-900/40 shadow-sm hover:border-blue-300 dark:hover:border-blue-700'
+                          : facilitiesWorkspace
+                            ? 'bg-white dark:bg-neutral-900 border-emerald-200/80 dark:border-emerald-900/40 shadow-sm hover:border-emerald-300 dark:hover:border-emerald-700'
+                            : 'bg-white dark:bg-neutral-900 border-blue-200/80 dark:border-blue-900/40 shadow-sm hover:border-blue-300 dark:hover:border-blue-700'
                           }`}
                       >
                         {renderNotifIcon(notif)}
@@ -440,7 +485,7 @@ export default function Header({
                               {notif.title}
                             </span>
                             {!isRead && (
-                              <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" title="Unread" />
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${facilitiesWorkspace ? 'bg-emerald-500' : 'bg-blue-500'}`} title="Unread" />
                             )}
                           </div>
 
@@ -509,13 +554,7 @@ export default function Header({
                   {currentUser.name}
                 </span>
                 <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400 uppercase font-semibold block mt-1">
-                  {currentUser.role === 'admin'
-                    ? 'Super Admin'
-                    : isITDept(currentUser) || currentUser.role === 'it_support'
-                      ? 'IT Department (Full Access)'
-                      : currentUser.role === 'cms_editor'
-                        ? 'CMS Editor'
-                        : 'Employee'}
+                  {profileRoleLabel}
                 </span>
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />

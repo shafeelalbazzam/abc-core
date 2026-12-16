@@ -604,7 +604,7 @@ export default function JobDetailModal({
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back</span>
           </button>
-          <div className="w-10 h-10 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-sm shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-sm shrink-0">
             <Wrench className="w-5 h-5" />
           </div>
           <div className="min-w-0">
@@ -619,7 +619,7 @@ export default function JobDetailModal({
                 ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
                 : job.priority === 'Urgent'
                   ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
-                  : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20'
+                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
                 }`}>
                 {job.priority} Priority ({job.priorityDays || (job.priority === 'Normal' ? 11 : 3)} Days SLA)
               </span>
@@ -722,7 +722,7 @@ export default function JobDetailModal({
         <div className="px-3 sm:px-6 py-2.5 bg-neutral-50 dark:bg-neutral-950/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 font-mono flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               Update Status:
             </span>
           </div>
@@ -827,12 +827,12 @@ export default function JobDetailModal({
               return (
                 <li key={label} aria-current={current ? 'step' : undefined}
                   className={`flex items-center gap-2 min-w-[165px] px-2.5 py-2 rounded-lg border text-[10px] font-semibold ${current
-                    ? 'border-blue-500 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                     : complete
                       ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
                       : 'border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-500'
                     }`}>
-                  <span className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[10px] ${current ? 'bg-blue-600 text-white' : complete ? 'bg-emerald-600 text-white' : 'bg-neutral-200 dark:bg-neutral-800'}`}>
+                  <span className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[10px] ${current ? 'bg-emerald-600 text-white' : complete ? 'bg-emerald-600 text-white' : 'bg-neutral-200 dark:bg-neutral-800'}`}>
                     {complete ? '✓' : step}
                   </span>
                   <span className="whitespace-nowrap">{label}</span>
@@ -879,16 +879,16 @@ export default function JobDetailModal({
 
       {/* Role Action Command Banner (Dynamic by Role) */}
       {!isTerminal && (
-        <div className="px-3 sm:px-6 py-3 bg-gradient-to-r from-blue-900/20 via-neutral-900/10 to-indigo-900/20 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-3 sm:px-6 py-3 bg-gradient-to-r from-emerald-900/20 via-neutral-900/10 to-indigo-900/20 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
               Signed-in role:
             </span>
-            <span className="px-2 py-0.5 rounded bg-blue-600 text-white font-mono text-[11px] font-bold">
+            <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-mono text-[11px] font-bold">
               {FACILITY_ROLES[activeRole]?.name || activeRole}
             </span>
             <span className="text-xs text-neutral-400 hidden md:inline">
-              | Current Status: <strong className="text-blue-600 dark:text-blue-400">{currentStatusObj.label}</strong>
+              | Current Status: <strong className="text-emerald-600 dark:text-emerald-400">{currentStatusObj.label}</strong>
             </span>
           </div>
 
@@ -901,7 +901,7 @@ export default function JobDetailModal({
                 placeholder="Optional inspection / verification / cancellation notes..."
                 value={approvalRemarks}
                 onChange={(e) => setApprovalRemarks(e.target.value)}
-                className="px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white w-full sm:w-64 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white w-full sm:w-64 focus:outline-none focus:ring-1 focus:ring-emerald-500"
               />
             )}
 
@@ -989,7 +989,7 @@ export default function JobDetailModal({
                     {job.status === 'UNDER_REVIEW' && (
                       <button
                         onClick={() => handleTransition('ENGINEER_VERIFICATION', 'Site engineer / supervisor started reviewing the technician submission and before / after photos')}
-                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
                       >
                         <Eye className="w-3.5 h-3.5" />
                         <span>Start Review</span>
@@ -1160,7 +1160,7 @@ export default function JobDetailModal({
             key={t.id}
             onClick={() => setActiveTab(t.id)}
             className={`py-3 border-b-2 transition-colors ${activeTab === t.id
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+              ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
               : 'border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
               }`}
           >
@@ -1309,7 +1309,7 @@ export default function JobDetailModal({
                           setAssignTechIds((job.assignedCoworkers || []).map((c) => String(c.id || c)));
                           setIsAssigningTeam(!isAssigningTeam);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 border border-blue-600/20 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-600 dark:text-emerald-400 border border-emerald-600/20 text-[11px] font-bold flex items-center gap-1 transition-colors"
                       >
                         <Plus className="w-3 h-3" />
                         <span>{isAssigningTeam ? 'Cancel' : 'Assign / Update Team'}</span>
@@ -1318,7 +1318,7 @@ export default function JobDetailModal({
                 </div>
 
                 {isAssigningTeam ? (
-                  <div className="p-3.5 rounded-xl bg-white dark:bg-neutral-900 border border-blue-500/30 space-y-3">
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-neutral-900 border border-emerald-500/30 space-y-3">
                     {canAssignEngineer ? <div>
                       <label className="block text-[11px] text-neutral-500 font-mono mb-1">
                         Lead Site Engineer / Supervisor:
@@ -1383,7 +1383,7 @@ export default function JobDetailModal({
                                     )
                                   }
                                   className={`p-2 rounded-lg border text-left transition-all ${selected
-                                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-bold'
+                                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold'
                                     : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 text-neutral-600 dark:text-neutral-400'
                                     }`}
                                 >
@@ -1403,7 +1403,7 @@ export default function JobDetailModal({
                         type="checkbox"
                         checked={notifyAssignedViaTelegram}
                         onChange={(e) => setNotifyAssignedViaTelegram(e.target.checked)}
-                        className="w-3.5 h-3.5 rounded text-blue-600"
+                        className="w-3.5 h-3.5 rounded text-emerald-600"
                       />
                       <span>Send Telegram Bot private notification to assigned staff</span>
                     </label>
@@ -1419,7 +1419,7 @@ export default function JobDetailModal({
                       <button
                         type="button"
                         onClick={handleSaveTeamAssignment}
-                        className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
                       >
                         <Send className="w-3 h-3" />
                         <span>Save Assignment & Notify</span>
@@ -1450,7 +1450,7 @@ export default function JobDetailModal({
                       <div className="flex flex-wrap gap-2 mt-1.5">
                         {(job.assignedCoworkers || []).length > 0 ? (
                           job.assignedCoworkers.map((cw, i) => (
-                            <span key={i} className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold text-xs flex items-center gap-1.5">
+                            <span key={i} className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-xs flex items-center gap-1.5">
                               <User className="w-3 h-3" />
                               {cw.name || cw} {cw.trade ? `(${cw.trade})` : ''}
                             </span>
@@ -1494,7 +1494,7 @@ export default function JobDetailModal({
                   )}
                   <div>
                     <span className="text-neutral-400 block font-mono text-[11px]">Scheduled Visit:</span>
-                    <span className="font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                       <Calendar className="w-3 h-3" />
                       {job.scheduledVisitDate || 'Pending Schedule'} {job.scheduledVisitTime ? `at ${job.scheduledVisitTime}` : ''}
                     </span>
@@ -1548,7 +1548,7 @@ export default function JobDetailModal({
                   {(job.notes || []).length > 0 ? (
                     job.notes.map((n, i) => (
                       <div key={i} className="p-2.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200/60 dark:border-neutral-800/60 text-xs text-neutral-700 dark:text-neutral-300">
-                        <span className="text-[10px] text-blue-500 font-bold block mb-0.5">#{i + 1} Update:</span>
+                        <span className="text-[10px] text-emerald-500 font-bold block mb-0.5">#{i + 1} Update:</span>
                         {n}
                       </div>
                     ))
@@ -1563,11 +1563,11 @@ export default function JobDetailModal({
                       placeholder="Add diagnostic finding or site update..."
                       value={newNote}
                       onChange={(e) => setNewNote(e.target.value)}
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors shrink-0"
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shrink-0"
                     >
                       Add Note
                     </button>
@@ -1587,7 +1587,7 @@ export default function JobDetailModal({
                     <button
                       type="button"
                       onClick={() => setShowSignaturePad(true)}
-                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                      className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
                     >
                       Replace Signature
                     </button>
@@ -1625,7 +1625,7 @@ export default function JobDetailModal({
                       <button
                         type="button"
                         onClick={() => setShowSignaturePad(true)}
-                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-sm"
+                        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-sm"
                       >
                         <ShieldCheck className="w-4 h-4" />
                         <span>Add E-Signature</span>
@@ -1636,7 +1636,7 @@ export default function JobDetailModal({
 
                 {/* E-Sign Pad / Upload Modal */}
                 {showSignaturePad && (
-                  <div className="mt-3 p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
+                  <div className="mt-3 p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
                         Client E-Signature
@@ -1645,14 +1645,14 @@ export default function JobDetailModal({
                         <button
                           type="button"
                           onClick={() => setSignatureMode('draw')}
-                          className={`px-2.5 py-1 ${signatureMode === 'draw' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300'}`}
+                          className={`px-2.5 py-1 ${signatureMode === 'draw' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300'}`}
                         >
                           Direct Sign
                         </button>
                         <button
                           type="button"
                           onClick={() => setSignatureMode('upload')}
-                          className={`px-2.5 py-1 ${signatureMode === 'upload' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300'}`}
+                          className={`px-2.5 py-1 ${signatureMode === 'upload' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300'}`}
                         >
                           Upload Sign
                         </button>
@@ -1694,8 +1694,8 @@ export default function JobDetailModal({
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        <label className="flex flex-col items-center justify-center gap-1.5 p-4 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 cursor-pointer hover:border-blue-500">
-                          <Upload className="w-5 h-5 text-blue-600" />
+                        <label className="flex flex-col items-center justify-center gap-1.5 p-4 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 cursor-pointer hover:border-emerald-500">
+                          <Upload className="w-5 h-5 text-emerald-600" />
                           <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
                             Click to upload signature image (PNG / JPG)
                           </span>
@@ -1746,7 +1746,7 @@ export default function JobDetailModal({
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {(job.statusHistory || []).map((sh, i) => (
                     <div key={i} className="flex items-start gap-2 text-xs">
-                      <div className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-1.5 shrink-0" />
+                      <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
                       <div className="min-w-0">
                         <span className="font-semibold text-neutral-900 dark:text-white">
                           {sh.status.replace(/_/g, ' ')}
@@ -1783,7 +1783,7 @@ export default function JobDetailModal({
               {!isTerminal && hasFacilityPermission(activeRole, 'UPLOAD_PHOTOS') && (
                 <button
                   onClick={() => setShowPhotoUpload(true)}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
                 >
                   <Camera className="w-3.5 h-3.5" />
                   <span>Attach Photo</span>
@@ -1792,7 +1792,7 @@ export default function JobDetailModal({
             </div>
 
             {showPhotoUpload && (
-              <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
+              <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-3">
                 <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
                   Attach Photo Evidence (Upload File or Paste Link)
                 </h4>
@@ -1816,8 +1816,8 @@ export default function JobDetailModal({
                 </div>
 
                 {/* File Attachment Picker */}
-                <label className="flex flex-col items-center justify-center p-4 rounded-xl border-2 border-dashed border-blue-300 dark:border-blue-800 bg-white/80 dark:bg-neutral-900/80 hover:border-blue-500 cursor-pointer transition-colors text-center gap-1.5">
-                  <Upload className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                <label className="flex flex-col items-center justify-center p-4 rounded-xl border-2 border-dashed border-emerald-300 dark:border-emerald-800 bg-white/80 dark:bg-neutral-900/80 hover:border-emerald-500 cursor-pointer transition-colors text-center gap-1.5">
+                  <Upload className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                   <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
                     {isReadingPhotos ? 'Processing selected photos...' : 'Click to choose photo files from device'}
                   </span>
@@ -1888,7 +1888,7 @@ export default function JobDetailModal({
                     type="button"
                     disabled={isReadingPhotos || (attachedPhotos.length === 0 && !photoUrlInput.trim())}
                     onClick={handleAddPhoto}
-                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors"
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors"
                   >
                     Save Photo{attachedPhotos.length > 1 ? `s (${attachedPhotos.length})` : ''}
                   </button>
@@ -2038,7 +2038,7 @@ export default function JobDetailModal({
                     </div>
                     <div className="flex justify-between text-sm font-bold text-neutral-900 dark:text-white pt-1 border-t border-neutral-200 dark:border-neutral-800">
                       <span>Grand Total:</span>
-                      <span className="text-blue-600 dark:text-blue-400">AED {job.quotation.totalAmount}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400">AED {job.quotation.totalAmount}</span>
                     </div>
                   </div>
                 </div>
@@ -2081,7 +2081,7 @@ export default function JobDetailModal({
                 </p>
                 <button
                   onClick={() => onOpenQuotation && onOpenQuotation(job)}
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Create Work Order Quotation</span>
@@ -2356,7 +2356,7 @@ export default function JobDetailModal({
           <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-4xl h-[90dvh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 shrink-0 bg-neutral-50 dark:bg-neutral-950">
               <div className="flex items-center gap-2 min-w-0">
-                <Printer className="w-4 h-4 text-blue-600 shrink-0" />
+                <Printer className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span className="text-xs sm:text-sm font-bold text-neutral-900 dark:text-white truncate">
                   {String(job.status || '').toUpperCase().includes('CANCEL')
                     ? `Job Cancellation Report — ${job.jobNo || job.id}`
@@ -2367,7 +2367,7 @@ export default function JobDetailModal({
                 <button
                   type="button"
                   onClick={() => triggerNativePrint(reportPreviewHtml)}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Print / Save PDF</span>

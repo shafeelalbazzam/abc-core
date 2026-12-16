@@ -17,10 +17,6 @@ import {
   Upload,
   Image as ImageIcon,
   CheckCircle2,
-  Lock,
-  KeyRound,
-  Eye,
-  EyeOff
 } from 'lucide-react';
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
 import ConfirmDialog from '../common/ConfirmDialog';
@@ -84,10 +80,6 @@ export default function TeamManagement({
   const [memberToDelete, setMemberToDelete] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Password visibility and validation state
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [passwordError, setPasswordError] = useState('');
   const [emailError, setEmailError] = useState('');
   const [adminError, setAdminError] = useState('');
   const [isCheckingEmail, setIsCheckingEmail] = useState(false);
@@ -112,9 +104,7 @@ export default function TeamManagement({
     role: 'IT',
     status: 'Active',
     phone: ' ',
-    avatar: DEFAULT_AVATAR_URL,
-    password: '',
-    confirmPassword: ''
+    avatar: DEFAULT_AVATAR_URL
   });
 
   useEffect(() => {
@@ -132,7 +122,6 @@ export default function TeamManagement({
           ...(f.phone ? { phone: f.phone } : {}),
           ...(f.role ? { role: normalizeStaffRole(f.role) } : {}),
           ...(f.status ? { status: f.status } : {}),
-          ...(f.password ? { password: f.password, confirmPassword: f.password } : {}),
         }));
       } else if (intent.action === 'submit_form' && isModalOpen) {
         staffFormRef.current?.requestSubmit();
@@ -159,11 +148,8 @@ export default function TeamManagement({
 
   const handleOpenAdd = () => {
     setEditingMember(null);
-    setPasswordError('');
     setEmailError('');
     setAdminError('');
-    setShowPassword(false);
-    setShowConfirmPassword(false);
 
     setFormData({
       name: '',
@@ -171,20 +157,15 @@ export default function TeamManagement({
       role: STAFF_ROLE_OPTIONS[0],
       status: 'Active',
       phone: '',
-      avatar: DEFAULT_AVATAR_URL,
-      password: '',
-      confirmPassword: ''
+      avatar: DEFAULT_AVATAR_URL
     });
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (member) => {
     setEditingMember(member);
-    setPasswordError('');
     setEmailError('');
     setAdminError('');
-    setShowPassword(false);
-    setShowConfirmPassword(false);
     setFormData({
       name: member.name || '',
       email: member.email || '',
@@ -193,9 +174,7 @@ export default function TeamManagement({
         : normalizeStaffRole(member.role),
       status: member.status === 'Inactive' ? 'Inactive' : 'Active',
       phone: member.phone || '',
-      avatar: getProfileAvatar(member.avatar),
-      password: member.password || '',
-      confirmPassword: member.password || ''
+      avatar: getProfileAvatar(member.avatar)
     });
     setIsModalOpen(true);
   };
@@ -325,75 +304,36 @@ export default function TeamManagement({
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.name.trim() || !formData.email.trim()) return;
-
     const memberData = {
       ...editingMember,
       ...formData,
       department: departmentForStaffRole(formData.role, editingMember?.department, editingMember?.role),
     };
 
-    // Check single active admin rule
     const isAdminAllowed = await validateAdminAvailability(memberData);
     if (!isAdminAllowed) return;
 
-    // Check duplicate email
     const isEmailAvailable = await validateEmailIsUnique(formData.email);
     if (!isEmailAvailable) return;
 
-    // Password validation logic
-    if (!editingMember) {
-      // Adding new staff: Password is required and must match
-      if (!formData.password) {
-        setPasswordError('Password is required for new staff account.');
-        return;
-      }
-      if (formData.password.length < 6) {
-        setPasswordError('Password must be at least 6 characters long.');
-        return;
-      }
-      if (formData.password !== formData.confirmPassword) {
-        setPasswordError('Password and Confirm Password do not match.');
-        return;
-      }
-    } else {
-      // Editing existing staff: If user typed in password or confirm password, validate
-      if (formData.password || formData.confirmPassword) {
-        if (formData.password.length < 6) {
-          setPasswordError('Password must be at least 6 characters long.');
-          return;
-        }
-        if (formData.password !== formData.confirmPassword) {
-          setPasswordError('Password and Confirm Password do not match.');
-          return;
-        }
-      }
-    }
-
-    setPasswordError('');
-
-    // Separate confirmPassword out of saved object
-    const { confirmPassword, ...memberPayload } = memberData;
-    const finalPassword = memberPayload.password || editingMember?.password || '';
-
+    const memberPayload = { ...memberData };
+    delete memberPayload.password;
+    delete memberPayload.confirmPassword;
     if (editingMember) {
       if (onUpdateMember) {
         onUpdateMember({
           ...editingMember,
           ...memberPayload,
-          password: finalPassword,
           lastActive: 'Just updated'
         });
       }
-    } else {
-      if (onAddMember) {
-        onAddMember({
-          id: `usr-${Date.now()}`,
-          ...memberPayload,
-          password: finalPassword,
-          ticketsAssigned: 0,
-          lastActive: 'Just added'
-        });
-      }
+    } else if (onAddMember) {
+      onAddMember({
+        id: `usr-${Date.now()}`,
+        ...memberPayload,
+        ticketsAssigned: 0,
+        lastActive: 'Just added'
+      });
     }
 
     setIsModalOpen(false);
@@ -563,13 +503,6 @@ export default function TeamManagement({
                     <span className="text-neutral-500">Assigned Incidents:</span>
                     <span className="text-emerald-600 dark:text-emerald-400 font-bold">{member.ticketsAssigned || 0} tickets</span>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-neutral-500">Staff Credentials:</span>
-                    <span className="text-neutral-800 dark:text-neutral-300 font-medium flex items-center gap-1 text-[11px]">
-                      <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                      <span>Password Configured</span>
-                    </span>
-                  </div>
                 </div>
               </div>
 
@@ -698,108 +631,6 @@ export default function TeamManagement({
                     <span>{emailError}</span>
                   </p>
                 )}
-              </div>
-
-              {/* Password & Confirm Password Section */}
-              <div className="p-3.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-900/60 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-mono uppercase text-neutral-800 dark:text-neutral-200 font-bold flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Staff Login Password {editingMember ? '(Optional)' : '*'}</span>
-                  </label>
-                  {editingMember && (
-                    <span className="text-[11px] text-neutral-500 font-mono">
-                      Leave empty to keep current password
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Password Field */}
-                  <div>
-                    <label className="block text-[11px] font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1 font-semibold">
-                      Password {!editingMember && '*'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required={!editingMember}
-                        value={formData.password}
-                        onChange={(e) => {
-                          setFormData({ ...formData, password: e.target.value });
-                          if (passwordError) setPasswordError('');
-                        }}
-                        placeholder={editingMember ? '•••••••• (keep existing)' : 'Enter staff password'}
-                        className="w-full pl-3 pr-9 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded text-xs text-neutral-900 dark:text-neutral-200 focus:outline-none focus:border-neutral-700 font-mono"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-2.5 top-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-colors"
-                        title={showPassword ? 'Hide password' : 'Show password'}
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Confirm Password Field */}
-                  <div>
-                    <label className="block text-[11px] font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1 font-semibold">
-                      Confirm Password {!editingMember && '*'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showConfirmPassword ? 'text' : 'password'}
-                        required={!editingMember || !!formData.password}
-                        value={formData.confirmPassword}
-                        onChange={(e) => {
-                          setFormData({ ...formData, confirmPassword: e.target.value });
-                          if (passwordError) setPasswordError('');
-                        }}
-                        placeholder={editingMember ? '•••••••• (keep existing)' : 'Confirm staff password'}
-                        className={`w-full pl-3 pr-9 py-2 bg-white dark:bg-neutral-900 border rounded text-xs text-neutral-900 dark:text-neutral-200 focus:outline-none font-mono ${formData.confirmPassword && formData.password !== formData.confirmPassword
-                          ? 'border-rose-500 focus:border-rose-500'
-                          : 'border-neutral-300 dark:border-neutral-800 focus:border-neutral-700'
-                          }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="absolute right-2.5 top-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-colors"
-                        title={showConfirmPassword ? 'Hide password' : 'Show password'}
-                      >
-                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Password Feedback / Error Indicator */}
-                {passwordError && (
-                  <div className="flex items-center gap-1.5 text-xs text-rose-500 font-medium">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{passwordError}</span>
-                  </div>
-                )}
-
-                {formData.password && formData.confirmPassword && (
-                  <div className="flex items-center gap-1.5 text-xs">
-                    {formData.password === formData.confirmPassword ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Passwords match
-                      </span>
-                    ) : (
-                      <span className="text-rose-500 font-medium flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5" /> Passwords do not match
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <p className="text-[11px] text-neutral-500 font-mono">
-                  Minimum 6 characters. This password allows the staff member to sign in to the portal and console.
-                </p>
               </div>
 
               {/* Admin Restriction / Availability Alert Banner */}

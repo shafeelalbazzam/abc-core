@@ -433,7 +433,7 @@ export const fetchTeamMembersFromSupabase = async () => {
   if (!client) return null;
   const { data, error } = await client
     .from('team_members')
-    .select('*')
+    .select('id, auth_user_id, name, email, role, department, status, phone, avatar, tickets_assigned, last_active, created_at')
     .order('created_at', { ascending: true });
 
   if (error) {
@@ -452,9 +452,9 @@ export const syncTeamMemberToSupabase = async (member) => {
   if (!client) return;
   const payload = {
     id: String(member.id || `usr-${Date.now()}`),
+    auth_user_id: member.auth_user_id || member.authUserId || null,
     name: member.name || 'Staff Member',
     email: member.email,
-    password: member.password || 'password123',
     department: member.department || 'IT Department',
     role: member.role || 'IT Support Lead',
     status: member.status || 'Active',

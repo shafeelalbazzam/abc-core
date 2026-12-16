@@ -1,0 +1,4 @@
+# The sync endpoint supports either a signed-in mail reviewer or the private
+# EMAIL_SYNC_SECRET header used by the scheduled worker.
+[functions.email-sync]
+verify_jwt = false

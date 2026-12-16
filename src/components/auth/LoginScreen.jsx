@@ -1,244 +1,49 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Shield,
   Lock,
   Mail,
   ArrowRight,
   Eye,
   EyeOff,
-  UserCheck,
-  Globe,
-  LifeBuoy,
-  CheckCircle2,
-  AlertCircle,
-  Building2,
-  Wrench,
-  Database
+  AlertCircle
 } from 'lucide-react';
-import { demoUsers } from '../../data/authUsers';
-import { getSupabaseClient, isSupabaseConfigured } from '../../lib/supabaseClient';
-import { getProfileAvatar } from '../../utils/defaultAvatar';
+import { authenticateStaffMember } from '../../services/authService';
 
-export default function LoginScreen({ onLogin, teamMembers = [] }) {
+export default function LoginScreen({ onLogin, sessionError = '' }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  const isConnectedToCloud = isSupabaseConfigured();
+  useEffect(() => {
+    if (sessionError) setError(sessionError);
+  }, [sessionError]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
     const cleanEmail = email.trim().toLowerCase();
-    const cleanPassword = password.trim();
-
-    if (!cleanEmail || !cleanPassword) {
+    if (!cleanEmail || !password) {
       setError('Please enter both your email address and password.');
       return;
     }
 
     setIsLoading(true);
-
     try {
-      // 1. Primary Authentication: Check live Supabase `team_members` table
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        const { data: member, error: dbError } = await supabase
-          .from('team_members')
-          .select('*')
-          .ilike('email', cleanEmail)
-          .maybeSingle();
-
-        if (dbError) {
-          console.warn('Supabase query error during login:', dbError.message);
-        } else if (member) {
-          // Verify Password
-          if (member.password !== cleanPassword) {
-            setIsLoading(false);
-            setError('Incorrect password. Please verify your credentials and try again.');
-            return;
-          }
-
-          // Verify Active Status
-          if (member.status === 'Inactive') {
-            setIsLoading(false);
-            setError('This staff account is currently deactivated. Please contact your administrator.');
-            return;
-          }
-
-          // Role assignment:
-          // Staff with department 'IT Department' or admin receive full features access.
-          const lowerRole = (member.role || '').toLowerCase().trim();
-          const lowerDept = (member.department || '').toLowerCase().trim();
-          const isAdmin =
-            cleanEmail.startsWith('admin@') ||
-            cleanEmail === 'admin@albazzam.com' ||
-            lowerRole === 'admin' ||
-            lowerRole === 'administrator' ||
-            lowerRole === 'staff director' ||
-            lowerDept === 'admin' ||
-            lowerRole === 'super admin' ||
-            lowerRole === 'system administrator';
-
-          const isITDept =
-            lowerDept === 'it' ||
-            lowerDept === 'it department' ||
-            lowerDept.includes('it department') ||
-            lowerDept.startsWith('it') ||
-            lowerRole === 'it' ||
-            lowerRole.includes('it support') ||
-            lowerRole.includes('software engineer') ||
-            lowerRole.includes('it admin') ||
-            lowerRole.includes('helpdesk') ||
-            cleanEmail.startsWith('support@') ||
-            cleanEmail.startsWith('helpdesk@') ||
-            lowerRole === 'it_support';
-
-          const isSupport = !isAdmin && isITDept;
-
-          let assignedRole = 'employee';
-          let allowedTabs = ['portal', 'tickets', 'converter'];
-
-          if (isAdmin) {
-            assignedRole = 'admin';
-            allowedTabs = ['dashboard', 'tickets', 'converter', 'cms', 'team', 'settings'];
-          } else if (isSupport) {
-            assignedRole = 'it_support';
-            allowedTabs = ['dashboard', 'tickets', 'converter', 'cms'];
-          }
-
-          setIsLoading(false);
-          onLogin({
-            id: member.id,
-            name: member.name,
-            email: member.email,
-            role: assignedRole,
-            roleTitle: member.role || 'Staff Member',
-            department: member.department,
-            avatar: getProfileAvatar(member.avatar),
-            badgeColor: isAdmin
-              ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-300 dark:border-purple-800'
-              : isSupport
-                ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-300 dark:border-blue-800'
-                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300 dark:border-slate-700',
-            allowedTabs
-          });
-          return;
-        }
-      }
-
-      // 2. Secondary: Check local in-memory & stored teamMembers
-      const localTeam = teamMembers && teamMembers.length > 0
-        ? teamMembers
-        : (() => {
-          try {
-            return JSON.parse(localStorage.getItem('abc_team_members') || '[]');
-          } catch {
-            return [];
-          }
-        })();
-      const foundTeam = localTeam.find(
-        (m) => (m.email || '').toLowerCase().trim() === cleanEmail
-      );
-      if (foundTeam) {
-        if (foundTeam.password && foundTeam.password !== cleanPassword) {
-          setIsLoading(false);
-          setError('Incorrect password. Please verify your credentials.');
-          return;
-        }
-        const lowerRole = (foundTeam.role || '').toLowerCase().trim();
-        const lowerDept = (foundTeam.department || '').toLowerCase().trim();
-        const isAdmin =
-          cleanEmail.startsWith('admin@') ||
-          cleanEmail === 'admin@albazzam.com' ||
-          lowerRole === 'admin' ||
-          lowerRole === 'administrator' ||
-          lowerRole === 'staff director' ||
-          lowerDept === 'admin' ||
-          lowerRole === 'super admin' ||
-          lowerRole === 'system administrator';
-
-        const isITDept =
-          lowerDept === 'it' ||
-          lowerDept === 'it department' ||
-          lowerDept.includes('it department') ||
-          lowerDept.startsWith('it') ||
-          lowerRole === 'it' ||
-          lowerRole.includes('it support') ||
-          lowerRole.includes('software engineer') ||
-          lowerRole.includes('it admin') ||
-          lowerRole.includes('helpdesk') ||
-          cleanEmail.startsWith('support@') ||
-          cleanEmail.startsWith('helpdesk@') ||
-          lowerRole === 'it_support';
-
-        const isSupport = !isAdmin && isITDept;
-
-        let assignedRole = 'employee';
-        let allowedTabs = ['portal', 'tickets', 'converter'];
-        if (isAdmin) {
-          assignedRole = 'admin';
-          allowedTabs = ['dashboard', 'tickets', 'converter', 'cms', 'team', 'settings'];
-        } else if (isSupport) {
-          assignedRole = 'it_support';
-          allowedTabs = ['dashboard', 'tickets', 'converter', 'cms'];
-        }
-
-        setIsLoading(false);
-        onLogin({
-          id: foundTeam.id,
-          name: foundTeam.name,
-          email: foundTeam.email,
-          role: assignedRole,
-          roleTitle: foundTeam.role || 'Staff Member',
-          department: foundTeam.department,
-          avatar: getProfileAvatar(foundTeam.avatar),
-          badgeColor: isAdmin
-            ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-300 dark:border-purple-800'
-            : isSupport
-              ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-300 dark:border-blue-800'
-              : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300 dark:border-slate-700',
-          allowedTabs
-        });
+      const { profile, error: authErr } = await authenticateStaffMember(cleanEmail, password);
+      if (!profile) {
+        setError(authErr || 'Invalid email address or password.');
         return;
       }
 
-      // 3. Fallback demo users (e.g. system bootstrap admin)
-      const foundDemo = demoUsers.find(
-        (u) => u.email.toLowerCase() === cleanEmail
-      );
-      if (foundDemo) {
-        if (foundDemo.password && foundDemo.password !== cleanPassword) {
-          setIsLoading(false);
-          setError('Incorrect password. Please verify your credentials.');
-          return;
-        }
-        setIsLoading(false);
-        onLogin(foundDemo);
-        return;
-      }
-
-      // 4. No account match
-      setIsLoading(false);
-      setError('No staff account found with this email. Please check the spelling or ask your administrator to register your account.');
+      onLogin(profile);
     } catch (err) {
+      setError(err?.message || 'Unable to verify credentials. Please try again.');
+    } finally {
       setIsLoading(false);
-      setError(`Login failed: ${err.message || 'Network error'}`);
     }
-  };
-
-  const handleQuickSelect = (user) => {
-    setEmail(user.email);
-    setPassword(user.password);
-    setError('');
-    setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      onLogin(user);
-    }, 300);
   };
 
   return (
@@ -269,7 +74,7 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
               Sign in to your corporate account
             </h2>
             <p className="text-xs text-neutral-400">
-              Enter your corporate credentials or select a verified demo role below
+              Sign in with the email and password provisioned for your staff account.
             </p>
           </div>
 
@@ -322,15 +127,12 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
                 </button>
               </div>
             </div>
-
             <div className="flex items-center justify-between text-xs text-neutral-400">
               <label className="flex items-center gap-2 cursor-pointer select-none">
                 <input type="checkbox" defaultChecked className="rounded border-neutral-700 bg-neutral-900 text-emerald-500 accent-emerald-500" />
                 <span>Remember this workstation</span>
               </label>
-              <a href="#reset" onClick={(e) => e.preventDefault()} className="text-emerald-400 hover:underline">
-                Forgot password?
-              </a>
+              <span>Password reset is managed by your administrator.</span>
             </div>
 
             <button
@@ -342,16 +144,6 @@ export default function LoginScreen({ onLogin, teamMembers = [] }) {
               {!isLoading && <ArrowRight className="w-4 h-4" />}
             </button>
           </form>
-
-          {/* Supabase Cloud Auth Status Indicator */}
-          <div className="mt-4 pt-4 border-t border-neutral-900 flex items-center justify-center">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono border bg-neutral-900/80 border-neutral-800 text-neutral-400">
-              <Database className="w-3 h-3 text-emerald-400" />
-              <span>Live Cloud Auth: <strong>public.team_members</strong></span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            </span>
-          </div>
-
 
         </div>
       </div>
