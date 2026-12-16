@@ -259,11 +259,11 @@ async function ingestMessage(message: MailMessage, jobs: any[]) {
 }
 
 async function readImapMailbox(mailbox: string, jobs: any[]) {
-  const host = Deno.env.get('IMAP_HOST') || '';
-  const username = Deno.env.get('IMAP_USERNAME') || mailbox;
+  const host = (Deno.env.get('IMAP_HOST') || '').trim();
+  const username = (Deno.env.get('IMAP_USERNAME') || mailbox).trim();
   const password = Deno.env.get('IMAP_PASSWORD') || '';
-  const port = Number(Deno.env.get('IMAP_PORT') || '993');
-  const secure = String(Deno.env.get('IMAP_TLS') || 'true').toLowerCase() !== 'false';
+  const port = Number((Deno.env.get('IMAP_PORT') || '993').trim());
+  const secure = String(Deno.env.get('IMAP_TLS') || 'true').trim().toLowerCase() !== 'false';
   if (!host || !password) throw new Error('IMAP_HOST and IMAP_PASSWORD secrets must be set.');
 
   const imap = new ImapFlow({ host, port, secure, auth: { user: username, pass: password }, logger: false });
@@ -291,36 +291,43 @@ async function readImapMailbox(mailbox: string, jobs: any[]) {
       const lock = await imap.getMailboxLock(folder.item.path);
       try {
         const startUid = Math.max(1, lastUid + 1);
-        for await (const entry of imap.fetch(`${startUid}:*`, { source: true }, { uid: true })) {
-          const uid = Number(entry.uid || 0);
-          if (!entry.source || uid <= lastUid) continue;
-          if (processed >= MAX_MESSAGES_PER_FOLDER) break;
-          newestUid = Math.max(newestUid, uid);
-          processed += 1;
-          const parsed: any = await simpleParser(Buffer.from(entry.source));
-          const from = addressParts(parsed.from);
-          const to = addressParts(parsed.to);
-          const references = Array.isArray(parsed.references) ? parsed.references : parsed.references ? [parsed.references] : [];
-          const attachmentList: StoredAttachment[] = (parsed.attachments || []).map((attachment: any) => ({
-            filename: attachment.filename || `attachment-${attachmentListSafeIndex(parsed.attachments, attachment)}.bin`,
-            mimeType: attachment.contentType || 'application/octet-stream',
-            size: Number(attachment.size || attachment.content?.length || 0),
-            content: attachment.content ? new Uint8Array(attachment.content) : undefined,
-          }));
-          const rfc = String(parsed.messageId || `<imap-${mailbox}-${folder.item.path}-${uid}@local.invalid>`).trim();
-          const message: MailMessage = {
-            provider: 'IMAP', mailbox, providerMessageId: `${folder.item.path}:${uid}`,
-            rfcMessageId: rfc, threadId: String(parsed.threadId || parsed.inReplyTo || references[0] || rfc),
-            inReplyTo: String(parsed.inReplyTo || ''), referenceHeaders: references.map(String),
-            direction: folder.direction, senderEmail: from.email, senderName: from.name,
-            recipientEmail: to.email, subject: String(parsed.subject || '(no subject)'),
-            receivedAt: (parsed.date instanceof Date && !Number.isNaN(parsed.date.getTime()) ? parsed.date : new Date()).toISOString(),
-            bodyText: cleanHtml(parsed.text || parsed.html || ''), attachments: attachmentList,
-          };
-          const result = await ingestMessage(message, jobs);
-          if (result.inserted) inserted += 1;
-          if (result.duplicate) duplicate += 1;
-          newestReceivedAt = message.receivedAt;
+        const mailboxInfo: any = imap.mailbox || {};
+        const existsCount = Number(mailboxInfo.exists ?? 0);
+        const uidNext = Number(mailboxInfo.uidNext ?? 0);
+        const hasNewMessages = existsCount > 0 && (!uidNext || startUid < uidNext);
+
+        if (hasNewMessages) {
+          for await (const entry of imap.fetch(`${startUid}:*`, { source: true }, { uid: true })) {
+            const uid = Number(entry.uid || 0);
+            if (!entry.source || uid <= lastUid) continue;
+            if (processed >= MAX_MESSAGES_PER_FOLDER) break;
+            newestUid = Math.max(newestUid, uid);
+            processed += 1;
+            const parsed: any = await simpleParser(Buffer.from(entry.source));
+            const from = addressParts(parsed.from);
+            const to = addressParts(parsed.to);
+            const references = Array.isArray(parsed.references) ? parsed.references : parsed.references ? [parsed.references] : [];
+            const attachmentList: StoredAttachment[] = (parsed.attachments || []).map((attachment: any) => ({
+              filename: attachment.filename || `attachment-${attachmentListSafeIndex(parsed.attachments, attachment)}.bin`,
+              mimeType: attachment.contentType || 'application/octet-stream',
+              size: Number(attachment.size || attachment.content?.length || 0),
+              content: attachment.content ? new Uint8Array(attachment.content) : undefined,
+            }));
+            const rfc = String(parsed.messageId || `<imap-${mailbox}-${folder.item.path}-${uid}@local.invalid>`).trim();
+            const message: MailMessage = {
+              provider: 'IMAP', mailbox, providerMessageId: `${folder.item.path}:${uid}`,
+              rfcMessageId: rfc, threadId: String(parsed.threadId || parsed.inReplyTo || references[0] || rfc),
+              inReplyTo: String(parsed.inReplyTo || ''), referenceHeaders: references.map(String),
+              direction: folder.direction, senderEmail: from.email, senderName: from.name,
+              recipientEmail: to.email, subject: String(parsed.subject || '(no subject)'),
+              receivedAt: (parsed.date instanceof Date && !Number.isNaN(parsed.date.getTime()) ? parsed.date : new Date()).toISOString(),
+              bodyText: cleanHtml(parsed.text || parsed.html || ''), attachments: attachmentList,
+            };
+            const result = await ingestMessage(message, jobs);
+            if (result.inserted) inserted += 1;
+            if (result.duplicate) duplicate += 1;
+            newestReceivedAt = message.receivedAt;
+          }
         }
       } finally {
         lock.release();

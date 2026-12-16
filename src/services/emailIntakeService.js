@@ -149,10 +149,16 @@ export async function emailIntakeRequest(action, payload = {}) {
       } catch { }
     }
 
-    // Fall back to direct Supabase table access when Edge Functions are not deployed or auth session is absent.
+    if (detail) {
+      const edgeError = new Error(detail);
+      edgeError.fromEdgeFunction = true;
+      throw edgeError;
+    }
+
+    // Fall back to direct Supabase table access when Edge Functions are not deployed or unreachable.
     return await fallbackDirectEmailIntake(client, action, payload);
   } catch (err) {
-    if (action === 'SYNC' && err?.message?.includes('Mailbox sync requires')) {
+    if (err?.fromEdgeFunction || (action === 'SYNC' && err?.message?.includes('Mailbox sync requires'))) {
       throw err;
     }
     return await fallbackDirectEmailIntake(client, action, payload);

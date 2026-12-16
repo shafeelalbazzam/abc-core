@@ -33,7 +33,7 @@ export function getAppAccessRole(user) {
 }
 
 const APP_ROLE_TABS = {
-  ADMIN: ['dashboard', 'tickets', 'facilities', 'cms', 'team', 'settings'],
+  ADMIN: ['dashboard', 'tickets', 'portal', 'facilities', 'cms', 'team', 'settings'],
   IT: ['dashboard', 'tickets', 'cms', 'settings'],
   FACILITIES_MANAGER: ['dashboard', 'tickets', 'facilities'],
   COORDINATOR: ['dashboard', 'tickets', 'facilities'],

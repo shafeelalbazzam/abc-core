@@ -60,7 +60,7 @@ export default function BottomNavBar({
   const primaryTabs = getPrimaryTabs();
   const isMoreActive =
     showMore ||
-    ['cms', 'team', 'settings'].includes(activeTab) &&
+    ['portal', 'cms', 'team', 'settings'].includes(activeTab) &&
       !primaryTabs.some((t) => t.id === activeTab);
 
   const handleSelectTab = (id) => {
@@ -105,6 +105,20 @@ export default function BottomNavBar({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 text-xs">
+              {canAccessAppTab(currentUser, 'portal') && (
+                <button
+                  onClick={() => handleSelectTab('portal')}
+                  className={`p-3 rounded-xl border text-left flex items-center gap-2.5 ${
+                    activeTab === 'portal'
+                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                      : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/50'
+                  }`}
+                >
+                  <LifeBuoy className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-semibold">Helpdesk &amp; Mail</span>
+                </button>
+              )}
+
               {canAccessAppTab(currentUser, 'cms') && (
                 <>
                   <button

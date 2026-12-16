@@ -82,5 +82,19 @@ export async function requireMailReviewer(req: Request) {
 }
 
 export function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error || 'Unexpected error');
+  if (error && typeof error === 'object') {
+    const err = error as Record<string, unknown>;
+    const base = err.message ? String(err.message) : String(error || 'Unexpected error');
+    const details = [
+      err.executedCommand ? `cmd=${String(err.executedCommand)}` : '',
+      err.serverResponseCode ? `code=${String(err.serverResponseCode)}` : '',
+      err.responseText ? String(err.responseText) : '',
+      err.authenticationFailed ? 'authenticationFailed=true' : '',
+    ].filter(Boolean);
+    if (details.length > 0) {
+      return `${base} (${details.join(' | ')})`;
+    }
+    return base;
+  }
+  return String(error || 'Unexpected error');
 }

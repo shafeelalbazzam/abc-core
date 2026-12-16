@@ -16,6 +16,9 @@ node_modules
 dist
 dist-ssr
 
+# Firebase cache
+.firebase/
+
 # Environment files
 .env
 .env.local

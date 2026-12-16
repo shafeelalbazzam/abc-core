@@ -115,6 +115,11 @@ export default function Sidebar({
             badge: 'CONSOLE',
             badgeClass: 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold',
           },
+          {
+            id: 'portal',
+            label: 'Helpdesk & Self-Help',
+            icon: LifeBuoy,
+          },
         ]
       },
       {

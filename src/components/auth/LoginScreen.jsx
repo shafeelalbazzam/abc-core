@@ -144,7 +144,6 @@ export default function LoginScreen({ onLogin, sessionError = '' }) {
               {!isLoading && <ArrowRight className="w-4 h-4" />}
             </button>
           </form>
-
         </div>
       </div>
     </div>
