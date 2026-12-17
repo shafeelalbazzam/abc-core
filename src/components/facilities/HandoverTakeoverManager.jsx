@@ -378,6 +378,7 @@ export default function HandoverTakeoverManager({
   const [assignSnTo, setAssignSnTo] = useState('');
   const [assignEngineerId, setAssignEngineerId] = useState('');
   const [engineerViewFilter, setEngineerViewFilter] = useState('ALL'); // 'ALL' | 'MINE' | engineerId
+  const [photoMenu, setPhotoMenu] = useState(null); // { rowId, field: 'beforePhoto' | 'closurePhoto' }
 
   const normalizedRole = String(activeRole || 'ADMIN').toUpperCase();
   const isCoordinatorOrManager = ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR'].includes(normalizedRole);
@@ -418,6 +419,7 @@ export default function HandoverTakeoverManager({
   };
 
   const canEditRow = (row) => {
+    if (mode === 'takeover') return true;
     if (isCoordinatorOrManager) return true;
     if (isEngineerRole) return isRowAssignedToCurrentEngineer(row);
     return true;
@@ -1723,7 +1725,7 @@ export default function HandoverTakeoverManager({
   const visibleRows = rows
     .map((row, idx) => ({ row, idx }))
     .filter(({ row }) => {
-      if (engineerViewFilter === 'ALL') return true;
+      if (mode === 'takeover' || engineerViewFilter === 'ALL') return true;
       if (engineerViewFilter === 'MINE') return isRowAssignedToCurrentEngineer(row);
       return String(row.assignedEngineerId || '') === String(engineerViewFilter);
     });
@@ -2256,7 +2258,7 @@ export default function HandoverTakeoverManager({
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-                      {!rowEditable && (
+                      {mode === 'handover' && !rowEditable && (
                         <span className="px-2 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-[10px] font-bold flex items-center gap-1 max-w-full truncate">
                           <Lock className="w-3 h-3 shrink-0" />
                           <span className="truncate">{row.assignedEngineerName ? `Assigned: ${row.assignedEngineerName}` : 'Unassigned'}</span>
@@ -2482,11 +2484,26 @@ export default function HandoverTakeoverManager({
                         {row.beforePhoto && (
                           <img src={row.beforePhoto} alt="Before" className="w-full h-20 object-cover rounded-lg border border-neutral-200 dark:border-neutral-700" />
                         )}
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <label className={`p-2 rounded-lg border border-blue-400/70 flex items-center justify-center gap-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30 ${snagDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <Camera className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">Camera</span>
-                            {!snagDisabled && (
+                        <button
+                          type="button"
+                          disabled={snagDisabled}
+                          onClick={() =>
+                            setPhotoMenu((prev) =>
+                              prev?.rowId === row.id && prev?.field === 'beforePhoto'
+                                ? null
+                                : { rowId: row.id, field: 'beforePhoto' }
+                            )
+                          }
+                          className="w-full p-2 rounded-lg border border-dashed border-blue-400/80 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50/60 dark:bg-blue-950/30 disabled:opacity-60"
+                        >
+                          <Upload className="w-3.5 h-3.5 shrink-0" />
+                          <span>{row.beforePhoto ? 'Change / Upload Photo' : 'Upload Before Photo'}</span>
+                        </button>
+                        {!snagDisabled && photoMenu?.rowId === row.id && photoMenu?.field === 'beforePhoto' && (
+                          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-neutral-900 shadow-sm">
+                            <label className="cursor-pointer px-2 py-1.5 rounded-md bg-blue-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1">
+                              <Camera className="w-3.5 h-3.5 shrink-0" />
+                              <span>Camera</span>
                               <input
                                 type="file"
                                 accept="image/*"
@@ -2495,15 +2512,14 @@ export default function HandoverTakeoverManager({
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
+                                  setPhotoMenu(null);
                                   if (file) handleRowPhotoUploadAndDetect(row.id, file);
                                 }}
                               />
-                            )}
-                          </label>
-                          <label className={`p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 bg-white/80 dark:bg-neutral-800 ${snagDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <Upload className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{row.beforePhoto ? 'Replace' : 'Upload'}</span>
-                            {!snagDisabled && (
+                            </label>
+                            <label className="cursor-pointer px-2 py-1.5 rounded-md border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-100 text-[11px] font-semibold flex items-center justify-center gap-1">
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
+                              <span>From Device</span>
                               <input
                                 type="file"
                                 accept="image/*"
@@ -2511,12 +2527,13 @@ export default function HandoverTakeoverManager({
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
+                                  setPhotoMenu(null);
                                   if (file) handleRowPhotoUploadAndDetect(row.id, file);
                                 }}
                               />
-                            )}
-                          </label>
-                        </div>
+                            </label>
+                          </div>
+                        )}
                         {photoAiRowId === row.id && <span className="block text-[10px] text-indigo-600">Analyzing photo…</span>}
                       </div>
 
@@ -2525,11 +2542,26 @@ export default function HandoverTakeoverManager({
                         {row.closurePhoto && (
                           <img src={row.closurePhoto} alt="Closure" className="w-full h-20 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700" />
                         )}
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <label className={`p-2 rounded-lg border border-emerald-500/70 flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <Camera className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">Camera</span>
-                            {!handoverDisabled && (
+                        <button
+                          type="button"
+                          disabled={handoverDisabled}
+                          onClick={() =>
+                            setPhotoMenu((prev) =>
+                              prev?.rowId === row.id && prev?.field === 'closurePhoto'
+                                ? null
+                                : { rowId: row.id, field: 'closurePhoto' }
+                            )
+                          }
+                          className="w-full p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30 disabled:opacity-60"
+                        >
+                          <Upload className="w-3.5 h-3.5 shrink-0" />
+                          <span>{row.closurePhoto ? 'Change / Upload Photo' : 'Upload Closure Photo'}</span>
+                        </button>
+                        {!handoverDisabled && photoMenu?.rowId === row.id && photoMenu?.field === 'closurePhoto' && (
+                          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-neutral-900 shadow-sm">
+                            <label className="cursor-pointer px-2 py-1.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1">
+                              <Camera className="w-3.5 h-3.5 shrink-0" />
+                              <span>Camera</span>
                               <input
                                 type="file"
                                 accept="image/*"
@@ -2538,15 +2570,14 @@ export default function HandoverTakeoverManager({
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
+                                  setPhotoMenu(null);
                                   if (file) handlePhotoUpload(row.id, 'closurePhoto', file);
                                 }}
                               />
-                            )}
-                          </label>
-                          <label className={`p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <Upload className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{row.closurePhoto ? 'Replace' : 'Upload'}</span>
-                            {!handoverDisabled && (
+                            </label>
+                            <label className="cursor-pointer px-2 py-1.5 rounded-md border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-100 text-[11px] font-semibold flex items-center justify-center gap-1">
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
+                              <span>From Device</span>
                               <input
                                 type="file"
                                 accept="image/*"
@@ -2554,12 +2585,13 @@ export default function HandoverTakeoverManager({
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
+                                  setPhotoMenu(null);
                                   if (file) handlePhotoUpload(row.id, 'closurePhoto', file);
                                 }}
                               />
-                            )}
-                          </label>
-                        </div>
+                            </label>
+                          </div>
+                        )}
                       </div>
                     </div>
 
