@@ -17,6 +17,9 @@ import {
   Upload,
   Image as ImageIcon,
   CheckCircle2,
+  Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { useWindowsModalAlert } from '../../utils/useWindowsModalAlert';
 import ConfirmDialog from '../common/ConfirmDialog';
@@ -82,6 +85,8 @@ export default function TeamManagement({
 
   const [emailError, setEmailError] = useState('');
   const [adminError, setAdminError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isCheckingEmail, setIsCheckingEmail] = useState(false);
 
   // Helper functions to identify Admin accounts
@@ -101,6 +106,7 @@ export default function TeamManagement({
   const [formData, setFormData] = useState({
     name: '',
     email: '',
+    password: '',
     role: 'IT',
     status: 'Active',
     phone: ' ',
@@ -150,10 +156,13 @@ export default function TeamManagement({
     setEditingMember(null);
     setEmailError('');
     setAdminError('');
+    setPasswordError('');
+    setShowPassword(false);
 
     setFormData({
       name: '',
       email: '',
+      password: '',
       role: STAFF_ROLE_OPTIONS[0],
       status: 'Active',
       phone: '',
@@ -166,9 +175,12 @@ export default function TeamManagement({
     setEditingMember(member);
     setEmailError('');
     setAdminError('');
+    setPasswordError('');
+    setShowPassword(false);
     setFormData({
       name: member.name || '',
       email: member.email || '',
+      password: '',
       role: isMemberAdmin(member) && !['admin', 'administrator', 'staff director', 'super admin', 'system administrator'].includes(String(member.role || '').toLowerCase().trim())
         ? 'Admin'
         : normalizeStaffRole(member.role),
@@ -316,8 +328,18 @@ export default function TeamManagement({
     const isEmailAvailable = await validateEmailIsUnique(formData.email);
     if (!isEmailAvailable) return;
 
+    if (!editingMember && !String(formData.password || '').trim()) {
+      setPasswordError('Please enter a login password for the new staff member.');
+      return;
+    }
+    setPasswordError('');
+
     const memberPayload = { ...memberData };
-    delete memberPayload.password;
+    if (String(formData.password || '').trim()) {
+      memberPayload.password = String(formData.password);
+    } else {
+      delete memberPayload.password;
+    }
     delete memberPayload.confirmPassword;
     if (editingMember) {
       if (onUpdateMember) {
@@ -645,6 +667,44 @@ export default function TeamManagement({
               )}
 
 
+
+              <div>
+                <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5 font-bold">
+                  {editingMember ? 'New Password (Optional)' : 'Login Password *'}
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 absolute left-3 top-2.5 text-neutral-400 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required={!editingMember}
+                    value={formData.password}
+                    onChange={(e) => {
+                      setFormData({ ...formData, password: e.target.value });
+                      if (passwordError) setPasswordError('');
+                    }}
+                    placeholder={editingMember ? 'Leave blank to keep existing password' : 'Enter login password'}
+                    className={`w-full pl-9 pr-10 py-2 bg-neutral-50 dark:bg-neutral-900 border rounded text-neutral-900 dark:text-neutral-200 focus:outline-none text-xs ${
+                      passwordError
+                        ? 'border-rose-500 focus:border-rose-500'
+                        : 'border-neutral-300 dark:border-neutral-800 focus:border-neutral-700'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {passwordError && (
+                  <p className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-500" />
+                    <span>{passwordError}</span>
+                  </p>
+                )}
+              </div>
 
               <div>
                 <label className="block text-xs font-mono uppercase text-neutral-600 dark:text-neutral-400 mb-1.5 font-bold">

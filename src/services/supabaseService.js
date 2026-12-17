@@ -461,7 +461,8 @@ export const syncTeamMemberToSupabase = async (member) => {
     phone: member.phone || '',
     avatar: member.avatar || '',
     tickets_assigned: member.ticketsAssigned || member.tickets_assigned || 0,
-    last_active: member.lastActive || member.last_active || 'Just now'
+    last_active: member.lastActive || member.last_active || 'Just now',
+    ...(member.password ? { password: String(member.password) } : {})
   };
   const { error } = await client.from('team_members').upsert(payload);
   if (error) console.error('Error syncing team member:', error.message);
