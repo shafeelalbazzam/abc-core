@@ -39,6 +39,10 @@ import {
   syncComplaintProblemToSupabase,
   saveBuildingsToStorage,
   syncBuildingToSupabase,
+  saveClustersToStorage,
+  syncClusterToSupabase,
+  saveClientsToStorage,
+  syncClientToSupabase,
 } from '../../services/facilitiesService';
 import { isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
 import { saveAppSettingToSupabase } from '../../services/supabaseService';
@@ -90,8 +94,13 @@ function CatalogAutocomplete({
   const [query, setQuery] = useState(value || '');
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef(null);
+  const blurTimerRef = useRef(null);
 
   useEffect(() => setQuery(value || ''), [value]);
+
+  useEffect(() => () => {
+    if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const onPointerDown = (event) => {
@@ -113,40 +122,52 @@ function CatalogAutocomplete({
     option.isCatalog !== false && String(option.label || '').trim().toLowerCase() === normalizedQuery
   );
 
+  const cancelPendingBlur = () => {
+    if (blurTimerRef.current) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
+
   const selectOption = (option) => {
+    cancelPendingBlur();
     onSelect?.(option.value);
     setQuery(option.label || String(option.value));
     setIsOpen(false);
   };
 
   const createOption = async () => {
+    cancelPendingBlur();
     const name = String(query || '').trim();
     if (!name || !canCreate || hasExactMatch) return;
-    await onCreate?.(name);
     setIsOpen(false);
+    await onCreate?.(name);
   };
 
   const handleInputBlur = () => {
-    const name = String(query || '').trim();
-    if (!name || disabled) {
-      setIsOpen(false);
-      return;
-    }
-    const exactOpt = options.find(
-      (option) => option.isCatalog !== false && String(option.label || '').trim().toLowerCase() === name.toLowerCase()
-    );
-    if (exactOpt) {
-      if (String(exactOpt.value) !== String(value) && String(exactOpt.label) !== String(value)) {
-        onSelect?.(exactOpt.value);
+    cancelPendingBlur();
+    blurTimerRef.current = setTimeout(() => {
+      const name = String(query || '').trim();
+      if (!name || disabled) {
+        setIsOpen(false);
+        return;
       }
-      setIsOpen(false);
-      return;
-    }
-    if (canCreate && name !== String(value || '').trim()) {
-      void createOption();
-    } else {
-      setIsOpen(false);
-    }
+      const exactOpt = options.find(
+        (option) => option.isCatalog !== false && String(option.label || '').trim().toLowerCase() === name.toLowerCase()
+      );
+      if (exactOpt) {
+        if (String(exactOpt.value) !== String(value) && String(exactOpt.label) !== String(value)) {
+          onSelect?.(exactOpt.value);
+        }
+        setIsOpen(false);
+        return;
+      }
+      if (canCreate && name !== String(value || '').trim()) {
+        void createOption();
+      } else {
+        setIsOpen(false);
+      }
+    }, 180);
   };
 
   return (
@@ -156,7 +177,10 @@ function CatalogAutocomplete({
         type="text"
         value={query}
         disabled={disabled}
-        onFocus={() => setIsOpen(true)}
+        onFocus={() => {
+          cancelPendingBlur();
+          setIsOpen(true);
+        }}
         onBlur={handleInputBlur}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -183,10 +207,12 @@ function CatalogAutocomplete({
               key={`${option.value}-${option.sublabel || ''}`}
               type="button"
               role="option"
+              onPointerDown={() => cancelPendingBlur()}
               onMouseDown={(event) => {
                 event.preventDefault();
-                selectOption(option);
+                cancelPendingBlur();
               }}
+              onClick={() => selectOption(option)}
               className="block w-full px-2.5 py-2 text-left text-xs text-neutral-800 hover:bg-blue-50 dark:text-neutral-100 dark:hover:bg-blue-950/50"
             >
               <span className="block truncate font-medium">{option.label}</span>
@@ -196,10 +222,12 @@ function CatalogAutocomplete({
           {canCreate && normalizedQuery && !hasExactMatch && (
             <button
               type="button"
+              onPointerDown={() => cancelPendingBlur()}
               onMouseDown={(event) => {
                 event.preventDefault();
-                void createOption();
+                cancelPendingBlur();
               }}
+              onClick={() => void createOption()}
               className="flex w-full items-center gap-1.5 border-t border-neutral-100 px-2.5 py-2 text-left text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-neutral-800 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
@@ -274,8 +302,33 @@ export default function HandoverTakeoverManager({
   const [complaintCatalog, setComplaintCatalog] = useState(complaintCategories);
   const [localBuildings, setLocalBuildings] = useState(buildings);
   useEffect(() => {
-    setLocalBuildings(Array.isArray(buildings) ? buildings : []);
+    setLocalBuildings((prev) => {
+      const incoming = Array.isArray(buildings) ? buildings : [];
+      const incomingIds = new Set(incoming.map((b) => String(b.id)));
+      const localOnly = (prev || []).filter((b) => b && !incomingIds.has(String(b.id)));
+      return [...localOnly, ...incoming];
+    });
   }, [buildings]);
+
+  const [localClusters, setLocalClusters] = useState(clusters);
+  useEffect(() => {
+    setLocalClusters((prev) => {
+      const incoming = Array.isArray(clusters) ? clusters : [];
+      const incomingIds = new Set(incoming.map((c) => String(c.id)));
+      const localOnly = (prev || []).filter((c) => c && !incomingIds.has(String(c.id)));
+      return [...localOnly, ...incoming];
+    });
+  }, [clusters]);
+
+  const [localClients, setLocalClients] = useState(clients);
+  useEffect(() => {
+    setLocalClients((prev) => {
+      const incoming = Array.isArray(clients) ? clients : [];
+      const incomingIds = new Set(incoming.map((c) => String(c.id || c.name)));
+      const localOnly = (prev || []).filter((c) => c && !incomingIds.has(String(c.id || c.name)));
+      return [...localOnly, ...incoming];
+    });
+  }, [clients]);
   const roleUpper = String(activeRole || '').toUpperCase();
   const canAddComplaintCatalog =
     ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'SUPERVISOR'].includes(roleUpper) ||
@@ -593,13 +646,13 @@ export default function HandoverTakeoverManager({
   };
 
   useEffect(() => {
-    const selectedBuilding = buildings.find((building) =>
+    const selectedBuilding = localBuildings.find((building) =>
       String(building.id) === String(meta.buildingId) ||
       (meta.buildingName && building.name?.toLowerCase() === meta.buildingName.toLowerCase())
     );
     if (!selectedBuilding) {
       if (isLoading) return;
-      const selectedCluster = clusters.find((cluster) => String(cluster.id) === String(meta.clusterId));
+      const selectedCluster = localClusters.find((cluster) => String(cluster.id) === String(meta.clusterId));
       if (meta.buildingId || meta.buildingName || (meta.clusterId && !selectedCluster)) {
         setMeta((current) => ({
           ...current,
@@ -611,7 +664,7 @@ export default function HandoverTakeoverManager({
       }
       return;
     }
-    const selectedCluster = clusters.find((cluster) => String(cluster.id) === String(selectedBuilding.clusterId));
+    const selectedCluster = localClusters.find((cluster) => String(cluster.id) === String(selectedBuilding.clusterId));
     if (String(meta.buildingId || '') !== String(selectedBuilding.id) ||
       String(meta.clusterId || '') !== String(selectedBuilding.clusterId || '') ||
       (selectedCluster && meta.locationName !== selectedCluster.name)) {
@@ -623,7 +676,7 @@ export default function HandoverTakeoverManager({
         locationName: selectedCluster?.name || '',
       }));
     }
-  }, [buildings, clusters, isLoading, meta.buildingId, meta.buildingName, meta.clusterId, meta.locationName]);
+  }, [localBuildings, localClusters, isLoading, meta.buildingId, meta.buildingName, meta.clusterId, meta.locationName]);
 
   useEffect(() => {
     try {
@@ -806,6 +859,98 @@ export default function HandoverTakeoverManager({
     );
   };
 
+  const handleCreateCluster = async (rawName) => {
+    const name = String(rawName || '').trim();
+    if (!name) return;
+    const normalized = normalizeCatalogName(name);
+    const existing = localClusters.find(
+      (c) => normalizeCatalogName(c.name) === normalized || normalizeCatalogName(c.code) === normalized
+    );
+    if (existing) {
+      setMeta((current) => ({
+        ...current,
+        clusterId: existing.id,
+        locationName: existing.name,
+        buildingId: String(current.clusterId) === String(existing.id) ? current.buildingId : '',
+        buildingName: String(current.clusterId) === String(existing.id) ? current.buildingName : '',
+      }));
+      return;
+    }
+    if (!canAddComplaintCatalog) {
+      notify('Only authorized staff can add a cluster.', 'warning');
+      return;
+    }
+
+    const newCluster = {
+      id: `cls_${Date.now()}`,
+      name,
+      code: name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'CLS',
+      isActive: true,
+    };
+    const nextClusters = [newCluster, ...localClusters];
+    setLocalClusters(nextClusters);
+    saveClustersToStorage(nextClusters);
+    setMeta((current) => ({
+      ...current,
+      clusterId: newCluster.id,
+      locationName: newCluster.name,
+      buildingId: '',
+      buildingName: '',
+    }));
+
+    const res = await syncClusterToSupabase(newCluster);
+    if (!res.success && !res.localOnly) {
+      notify(`Cluster "${name}" set locally (Supabase sync: ${res.error || 'failed'}).`, 'warning');
+      return;
+    }
+    notify(
+      res.localOnly ? `Cluster "${name}" added locally.` : `Cluster "${name}" added & saved.`,
+      res.localOnly ? 'warning' : 'success'
+    );
+  };
+
+  const handleCreateClient = async (rawName) => {
+    const name = String(rawName || '').trim();
+    if (!name) return;
+    const normalized = normalizeCatalogName(name);
+    const existing = localClients.find((c) => normalizeCatalogName(c.name) === normalized);
+    if (existing) {
+      setMeta((current) => ({
+        ...current,
+        clientName: existing.name,
+        managedBy: existing.name || current.managedBy,
+      }));
+      return;
+    }
+    if (!canAddComplaintCatalog) {
+      notify('Only authorized staff can add a client.', 'warning');
+      return;
+    }
+
+    const newClient = {
+      id: `cli_${Date.now()}`,
+      name,
+    };
+    const nextClients = [newClient, ...localClients];
+    setLocalClients(nextClients);
+    saveClientsToStorage(nextClients);
+    setMeta((current) => ({
+      ...current,
+      clientName: newClient.name,
+      managedBy: newClient.name || current.managedBy,
+    }));
+
+    const res = await syncClientToSupabase(newClient);
+    if (!res.success && !res.localOnly) {
+      notify(`Client "${name}" set locally (Supabase sync: ${res.error || 'failed'}).`, 'warning');
+      return;
+    }
+    notify(
+      res.localOnly ? `Client "${name}" added locally.` : `Client "${name}" added & saved.`,
+      res.localOnly ? 'warning' : 'success'
+    );
+  };
+
   const handleCreateBuilding = async (rawName) => {
     const name = String(rawName || '').trim();
     if (!name) return;
@@ -842,11 +987,6 @@ export default function HandoverTakeoverManager({
       supervisorName: 'Not assigned',
       isActive: true,
     };
-    const res = await syncBuildingToSupabase(newBld);
-    if (!res.success && !res.localOnly) {
-      notify(`Building was not saved: ${res.error || 'Supabase sync failed.'}`, 'error');
-      return;
-    }
     const nextBuildings = [newBld, ...localBuildings];
     setLocalBuildings(nextBuildings);
     saveBuildingsToStorage(nextBuildings);
@@ -857,6 +997,12 @@ export default function HandoverTakeoverManager({
       clusterId: targetClusterId || current.clusterId,
       locationName: targetCluster?.name || current.locationName,
     }));
+
+    const res = await syncBuildingToSupabase(newBld);
+    if (!res.success && !res.localOnly) {
+      notify(`Building "${name}" set locally (Supabase sync: ${res.error || 'failed'}).`, 'warning');
+      return;
+    }
     notify(
       res.localOnly ? `Building "${name}" added locally.` : `Building "${name}" added & saved.`,
       res.localOnly ? 'warning' : 'success'
@@ -1556,7 +1702,8 @@ export default function HandoverTakeoverManager({
   const handleExportExcel = async () => {
     setIsExporting(true);
     try {
-      const res = await exportHandoverTakeoverExcel(rows, meta, mode);
+      const currentPreparedBy = currentUser?.name || currentUser?.fullName || currentUser?.username || currentUser?.email || '';
+      const res = await exportHandoverTakeoverExcel(rows, { ...meta, preparedBy: currentPreparedBy }, mode);
       if (res.success) {
         notify(`Downloaded ${res.filename} (${res.jobCount} rows)`);
       } else {
@@ -1588,13 +1735,10 @@ export default function HandoverTakeoverManager({
       {/* Top Banner & Mode Selector */}
       <div className="bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-bold text-neutral-900 dark:text-white">
               Handover &amp; Takeover Snag Automation
             </h2>
-            <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
-              AI Voice Enabled
-            </span>
           </div>
           <p className="text-xs text-neutral-500 mt-1">
             {mode === 'handover'
@@ -1691,27 +1835,30 @@ export default function HandoverTakeoverManager({
           {/* Project Header Metadata */}
           <div className="order-1 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
-              <SearchableCombobox
+              <CatalogAutocomplete
                 label="Cluster"
-                value={meta.clusterId}
-                onChange={(clusterId) => {
-                  const cluster = clusters.find((item) => String(item.id) === String(clusterId));
+                value={meta.locationName || localClusters.find((c) => String(c.id) === String(meta.clusterId))?.name || ''}
+                onSelect={(selectedVal) => {
+                  const cluster = localClusters.find(
+                    (item) => String(item.id) === String(selectedVal) || String(item.name) === String(selectedVal)
+                  );
                   setMeta((current) => ({
                     ...current,
-                    clusterId,
-                    locationName: cluster?.name || '',
-                    buildingId: '',
-                    buildingName: '',
+                    clusterId: cluster?.id || '',
+                    locationName: cluster?.name || String(selectedVal || ''),
+                    buildingId: String(current.clusterId) === String(cluster?.id || '') ? current.buildingId : '',
+                    buildingName: String(current.clusterId) === String(cluster?.id || '') ? current.buildingName : '',
                   }));
                 }}
-                options={clusters.map((cluster) => ({
-                  value: cluster.id,
-                  label: `${cluster.name} (${cluster.code || 'Cluster'})`,
+                options={localClusters.map((cluster) => ({
+                  value: cluster.name,
+                  label: cluster.name,
                   sublabel: cluster.code || '',
                 }))}
-                placeholder="Search cluster..."
-                searchPlaceholder="Filter clusters..."
-                allowCreate={false}
+                placeholder="Type or select cluster..."
+                canCreate={canAddComplaintCatalog}
+                createLabel="Add Cluster"
+                onCreate={handleCreateCluster}
               />
             </div>
 
@@ -1723,7 +1870,7 @@ export default function HandoverTakeoverManager({
                   const building = localBuildings.find(
                     (item) => String(item.id) === String(selectedVal) || String(item.name) === String(selectedVal)
                   );
-                  const cluster = clusters.find((item) => String(item.id) === String(building?.clusterId));
+                  const cluster = localClusters.find((item) => String(item.id) === String(building?.clusterId));
                   setMeta((current) => ({
                     ...current,
                     buildingId: building?.id || '',
@@ -1739,7 +1886,7 @@ export default function HandoverTakeoverManager({
                     label: building.name,
                     sublabel: [
                       building.buildingNumber && building.buildingNumber !== building.name ? building.buildingNumber : '',
-                      clusters.find((cluster) => String(cluster.id) === String(building.clusterId))?.name || '',
+                      localClusters.find((cluster) => String(cluster.id) === String(building.clusterId))?.name || '',
                     ].filter(Boolean).join(' · '),
                   }))}
                 placeholder="Type or select building..."
@@ -1750,27 +1897,27 @@ export default function HandoverTakeoverManager({
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-                Client
-              </label>
-              <select
-                value={meta.clientName}
-                onChange={(e) =>
-                  setMeta({
-                    ...meta,
-                    clientName: e.target.value,
-                    managedBy: e.target.value || meta.managedBy,
-                  })
-                }
-                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-              >
-                <option value="">Select Client...</option>
-                {clients.map((c) => (
-                  <option key={c.id || c.name} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+              <CatalogAutocomplete
+                label="Client"
+                value={meta.clientName || ''}
+                onSelect={(selectedVal) => {
+                  const clientName = String(selectedVal || '').trim();
+                  setMeta((current) => ({
+                    ...current,
+                    clientName,
+                    managedBy: clientName || current.managedBy,
+                  }));
+                }}
+                options={localClients.map((c) => ({
+                  value: c.name,
+                  label: c.name,
+                  sublabel: c.contactPerson || c.phone || '',
+                }))}
+                placeholder="Type or select client..."
+                canCreate={canAddComplaintCatalog}
+                createLabel="Add Client"
+                onCreate={handleCreateClient}
+              />
             </div>
 
             <div>
@@ -1800,8 +1947,10 @@ export default function HandoverTakeoverManager({
             </div>
           </div>
 
-          {/* AI Voice & Quick-Fill Automation Bar */}
-          <div className="order-2 bg-gradient-to-r from-indigo-50 via-blue-50 to-emerald-50 dark:from-indigo-950/30 dark:via-blue-950/20 dark:to-emerald-950/20 rounded-xl border border-indigo-200 dark:border-indigo-800/50 p-4 space-y-3">
+          {/* AI Voice & Quick-Fill Automation Bar (Voice Assistant commented out) */}
+          {mode === 'handover' && (
+            <div className="order-2 bg-gradient-to-r from-indigo-50 via-blue-50 to-emerald-50 dark:from-indigo-950/30 dark:via-blue-950/20 dark:to-emerald-950/20 rounded-xl border border-indigo-200 dark:border-indigo-800/50 p-4 space-y-3">
+              {/* Voice Assistant section commented out as requested:
             {mode === 'takeover' && (
               <>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1818,7 +1967,6 @@ export default function HandoverTakeoverManager({
 
             </div>
 
-            {/* Voice Format Guide */}
             <div className="px-3 py-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-[11px] text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center gap-1.5">
               <span className="font-bold">Voice Format Guide:</span>
               <span>
@@ -1875,128 +2023,130 @@ export default function HandoverTakeoverManager({
             </div>
               </>
             )}
+            */}
 
-            {/* Bulk Coordinator/Manager Controls in Handover Mode */}
-            {mode === 'handover' && (
-              <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-800/40 space-y-2 text-xs">
-                {isCoordinatorOrManager && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-blue-800 dark:text-blue-300">
-                        Assign S.N (Sl. No) to Engineer / Supervisor:
+              {/* Bulk Coordinator/Manager Controls in Handover Mode */}
+              {mode === 'handover' && (
+                <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-800/40 space-y-2 text-xs">
+                  {isCoordinatorOrManager && (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-blue-800 dark:text-blue-300">
+                          Assign S.N (Sl. No) to Engineer / Supervisor:
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={assignSnFrom}
+                          onChange={(e) => setAssignSnFrom(e.target.value)}
+                          placeholder="S.N From"
+                          className="w-24 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          value={assignSnTo}
+                          onChange={(e) => setAssignSnTo(e.target.value)}
+                          placeholder="S.N To"
+                          className="w-24 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
+                        />
+                        <select
+                          value={assignEngineerId}
+                          onChange={(e) => setAssignEngineerId(e.target.value)}
+                          className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs min-w-[170px]"
+                        >
+                          <option value="">Select Engineer / Supervisor...</option>
+                          <option value="__UNASSIGN__">Unassigned (Clear Assignment)</option>
+                          {engineerOptions.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.role || 'ENGINEER'})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleAssignSnRange}
+                          className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-[11px]"
+                        >
+                          Assign S.N
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                          Coordinator Quick Bulk Fill (After Photo):
+                        </span>
+                        <select
+                          value={bulkStatus}
+                          onChange={(e) => setBulkStatus(e.target.value)}
+                          className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
+                        >
+                          {STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          list="ht-supervisors-list"
+                          value={bulkParty}
+                          onChange={(e) => setBulkParty(e.target.value)}
+                          placeholder="Responsible Party"
+                          className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
+                        />
+                        <datalist id="ht-supervisors-list">
+                          <option value="Al Bazzam Team" />
+                          {supervisors.map((s) => (
+                            <option key={s.id || s.name} value={s.name} />
+                          ))}
+                        </datalist>
+                        <button
+                          onClick={handleApplyBulkHandover}
+                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"
+                        >
+                          Apply to All Rows
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {isEngineerRole && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200">
+                      <span>
+                        <strong>Engineer Access:</strong> You can fill only the Handover S.N rows assigned to you by Manager / Coordinator.
                       </span>
-                      <input
-                        type="number"
-                        min={1}
-                        value={assignSnFrom}
-                        onChange={(e) => setAssignSnFrom(e.target.value)}
-                        placeholder="S.N From"
-                        className="w-24 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        value={assignSnTo}
-                        onChange={(e) => setAssignSnTo(e.target.value)}
-                        placeholder="S.N To"
-                        className="w-24 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-                      />
-                      <select
-                        value={assignEngineerId}
-                        onChange={(e) => setAssignEngineerId(e.target.value)}
-                        className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs min-w-[170px]"
-                      >
-                        <option value="">Select Engineer / Supervisor...</option>
-                        <option value="__UNASSIGN__">Unassigned (Clear Assignment)</option>
-                        {engineerOptions.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.role || 'ENGINEER'})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={handleAssignSnRange}
-                        className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-[11px]"
-                      >
-                        Assign S.N
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEngineerViewFilter('MINE')}
+                          className={`px-2 py-0.5 rounded font-bold ${engineerViewFilter === 'MINE' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700'}`}
+                        >
+                          My Assigned S.N
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEngineerViewFilter('ALL')}
+                          className={`px-2 py-0.5 rounded font-bold ${engineerViewFilter === 'ALL' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700'}`}
+                        >
+                          All Rows
+                        </button>
+                      </div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-                        Coordinator Quick Bulk Fill (After Photo):
-                      </span>
-                      <select
-                        value={bulkStatus}
-                        onChange={(e) => setBulkStatus(e.target.value)}
-                        className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-                      >
-                        {STATUSES.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        list="ht-supervisors-list"
-                        value={bulkParty}
-                        onChange={(e) => setBulkParty(e.target.value)}
-                        placeholder="Responsible Party"
-                        className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-                      />
-                      <datalist id="ht-supervisors-list">
-                        <option value="Al Bazzam Team" />
-                        {supervisors.map((s) => (
-                          <option key={s.id || s.name} value={s.name} />
-                        ))}
-                      </datalist>
-                      <button
-                        onClick={handleApplyBulkHandover}
-                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"
-                      >
-                        Apply to All Rows
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {isEngineerRole && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200">
-                    <span>
-                      <strong>Engineer Access:</strong> You can fill only the Handover S.N rows assigned to you by Manager / Coordinator.
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEngineerViewFilter('MINE')}
-                        className={`px-2 py-0.5 rounded font-bold ${engineerViewFilter === 'MINE' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700'}`}
-                      >
-                        My Assigned S.N
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEngineerViewFilter('ALL')}
-                        className={`px-2 py-0.5 rounded font-bold ${engineerViewFilter === 'ALL' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700'}`}
-                      >
-                        All Rows
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Summary Strip */}
-          <div className="order-3 flex flex-wrap items-center justify-between gap-3 px-1 text-xs">
+          <div className="order-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-1 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleSaveCurrentSnags}
                 disabled={isSavingBatch}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm disabled:opacity-60"
+                className="flex-1 sm:flex-none justify-center px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm disabled:opacity-60"
               >
                 {isSavingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                 <span>{mode === 'handover' ? 'Save Handover Snags' : 'Save Takeover Snags'}</span>
@@ -2004,7 +2154,7 @@ export default function HandoverTakeoverManager({
               <button
                 type="button"
                 onClick={addRow}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1"
+                className="flex-1 sm:flex-none justify-center px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Snag Row</span>
@@ -2013,14 +2163,14 @@ export default function HandoverTakeoverManager({
                 <button
                   type="button"
                   onClick={() => setShowQuickCatalogAdd((prev) => !prev)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-400/70 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200 flex items-center gap-1"
+                  className="w-full sm:w-auto justify-center px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold border border-amber-400/70 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200 flex items-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add Category / Subcategory</span>
                 </button>
               )}
             </div>
-            <span className="text-[11px] font-mono text-neutral-500">
+            <span className="text-[11px] font-mono text-neutral-500 self-end sm:self-auto">
               {rows.length} row(s) • {closedCount} closed
             </span>
           </div>
@@ -2087,14 +2237,14 @@ export default function HandoverTakeoverManager({
               return (
                 <div
                   key={row.id}
-                  className={`rounded-xl border p-3.5 space-y-3 ${(idx + 1) % 2 === 1
-                    ? 'bg-[#D9E1F2]/40 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/40'
+                  className={`rounded-xl border p-3.5 space-y-3 min-w-0 ${(idx + 1) % 2 === 1
+                    ? 'bg-[#EBF1FA]/70 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/40'
                     : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
                     }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-amber-400/90 text-neutral-900 text-xs font-bold">
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-2 py-0.5 rounded-md bg-[#009933] text-white text-xs font-bold shrink-0">
                         S.N {idx + 1}
                       </span>
                       <input
@@ -2102,20 +2252,20 @@ export default function HandoverTakeoverManager({
                         disabled={snagDisabled}
                         value={row.snagDate}
                         onChange={(e) => updateRow(row.id, { snagDate: e.target.value })}
-                        className="w-24 px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/90 dark:bg-neutral-800 text-xs disabled:opacity-70"
+                        className="w-24 min-w-0 px-2 py-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white/90 dark:bg-neutral-800 text-xs disabled:opacity-70"
                       />
                     </div>
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
                       {!rowEditable && (
-                        <span className="px-2 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-[10px] font-bold flex items-center gap-1">
-                          <Lock className="w-3 h-3" />
-                          <span>{row.assignedEngineerName ? `Assigned: ${row.assignedEngineerName}` : 'Unassigned'}</span>
+                        <span className="px-2 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-[10px] font-bold flex items-center gap-1 max-w-full truncate">
+                          <Lock className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{row.assignedEngineerName ? `Assigned: ${row.assignedEngineerName}` : 'Unassigned'}</span>
                         </span>
                       )}
                       {rowEditable && (
                         <button
                           onClick={() => removeRow(row.id)}
-                          className="p-1.5 text-neutral-400 hover:text-red-600"
+                          className="p-1.5 text-neutral-400 hover:text-red-600 shrink-0"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -2123,8 +2273,8 @@ export default function HandoverTakeoverManager({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <div className="min-w-0">
                       <CatalogAutocomplete
                         label="Complaint Category"
                         value={row.category}
@@ -2302,35 +2452,70 @@ export default function HandoverTakeoverManager({
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
-                      <label className="cursor-pointer p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-600 bg-white/80 dark:bg-neutral-800">
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>{row.beforePhoto ? 'Before Photo ✓' : 'Before Photo (N)'}</span>
-                        {!snagDisabled && (
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              if (file) handleRowPhotoUploadAndDetect(row.id, file);
-                            }}
-                          />
+                      <div className="min-w-0">
+                        <label className="block text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">Target Date (Q)</label>
+                        <input
+                          type="text"
+                          disabled={handoverDisabled}
+                          value={row.targetDate}
+                          onChange={(e) => updateRow(row.id, { targetDate: e.target.value })}
+                          placeholder="DD/MM/YYYY"
+                          className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-60"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <label className="block text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 mb-0.5">Closure Date (R)</label>
+                        <input
+                          type="text"
+                          disabled={handoverDisabled}
+                          value={row.closureDate}
+                          onChange={(e) => updateRow(row.id, { closureDate: e.target.value })}
+                          placeholder="DD/MM/YYYY"
+                          className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-800 text-xs disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="space-y-1 min-w-0">
+                        {row.beforePhoto && (
+                          <img src={row.beforePhoto} alt="Before" className="w-full h-16 object-cover rounded-lg border border-neutral-200 dark:border-neutral-700" />
                         )}
-                        {photoAiRowId === row.id && <span className="text-[10px] text-indigo-600">Analyzing…</span>}
-                      </label>
-                      <label className={`p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>{row.closurePhoto ? 'After Photo ✓' : 'Closure Photo (S)'}</span>
-                        {!handoverDisabled && (
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])}
-                          />
+                        <label className="cursor-pointer p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-600 bg-white/80 dark:bg-neutral-800">
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{row.beforePhoto ? 'Change Before' : 'Before Photo (N)'}</span>
+                          {!snagDisabled && (
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) handleRowPhotoUploadAndDetect(row.id, file);
+                              }}
+                            />
+                          )}
+                          {photoAiRowId === row.id && <span className="text-[10px] text-indigo-600">Analyzing…</span>}
+                        </label>
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        {row.closurePhoto && (
+                          <img src={row.closurePhoto} alt="Closure" className="w-full h-16 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700" />
                         )}
-                      </label>
+                        <label className={`p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{row.closurePhoto ? 'Change After' : 'Closure Photo (S)'}</span>
+                          {!handoverDisabled && (
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])}
+                            />
+                          )}
+                        </label>
+                      </div>
                     </div>
 
                     <textarea
@@ -2365,9 +2550,11 @@ export default function HandoverTakeoverManager({
                   <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-28">
                     Status (O)
                   </th>
+                  {mode === 'handover' && (
                   <th className="p-2 border-r border-blue-600/40 bg-blue-600 text-white w-40">
                     Assigned Eng / Sup
                   </th>
+                  )}
                   <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-36">
                     Responsible (P)
                   </th>
@@ -2579,6 +2766,7 @@ export default function HandoverTakeoverManager({
                       </td>
 
                       {/* Assigned Engineer / Site Supervisor (per S.N) */}
+                      {mode === 'handover' && (
                       <td className="p-1.5 bg-blue-50/40 dark:bg-blue-950/10">
                         {isCoordinatorOrManager ? (
                           <select
@@ -2607,6 +2795,7 @@ export default function HandoverTakeoverManager({
                           </span>
                         )}
                       </td>
+                      )}
 
                       {/* Column P: Responsible Party */}
                       <td className="p-1.5 bg-emerald-50/40 dark:bg-emerald-950/10">
@@ -2774,7 +2963,14 @@ export default function HandoverTakeoverManager({
                             </button>
                             <button
                               type="button"
-                              onClick={() => exportHandoverTakeoverExcel(batch.rows || [], batch.meta || meta, batch.mode || mode)}
+                              onClick={() => exportHandoverTakeoverExcel(
+                                batch.rows || [],
+                                {
+                                  ...(batch.meta || meta),
+                                  preparedBy: currentUser?.name || currentUser?.fullName || currentUser?.username || currentUser?.email || '',
+                                },
+                                batch.mode || mode
+                              )}
                               className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] flex items-center gap-1"
                             >
                               <Download className="w-3 h-3" />

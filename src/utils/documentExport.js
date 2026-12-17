@@ -720,6 +720,21 @@ function cloneSnagTemplateSheet(workbook, sourceSheet, sheetName) {
   return target;
 }
 
+function getGeneratedByUserName(explicitName = '') {
+  const clean = String(explicitName || '').trim();
+  if (clean) return clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem('abc_current_user');
+      if (raw) {
+        const u = JSON.parse(raw);
+        return String(u?.name || u?.fullName || u?.username || u?.email || '').trim();
+      }
+    }
+  } catch { }
+  return '';
+}
+
 function setTemplateLabel(cell, label, value) {
   const clean = String(value ?? '').trim();
 
@@ -849,6 +864,17 @@ async function fillExcelJSSnagSheet(ws, workbook, jobsForSheet, meta = {}) {
     'Inspection date:',
     inspectionDate
   );
+
+  const preparedByName = getGeneratedByUserName(meta.preparedBy || meta.generatedBy);
+  if (preparedByName) {
+    try { ws.unMergeCells('A8:J8'); } catch (_) { }
+    try { ws.unMergeCells('A8:T8'); } catch (_) { }
+    ws.mergeCells('A8:J8');
+    const prepCell = ws.getCell('A8');
+    prepCell.value = `Prepared by: ${preparedByName}`;
+    prepCell.font = { ...(prepCell.font || {}), color: { argb: 'FF002B8C' }, bold: true, size: 10 };
+    prepCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEBF1FA' } };
+  }
 
   // Sort jobs category-wise.
   const sortedJobs = [...jobsForSheet].sort((a, b) =>
@@ -1202,15 +1228,15 @@ export const exportSnagReportToExcel = async (
       );
     }
 
-    workbook.creator = 'Al Bazzam Facilities Management';
-
+    workbook.creator = getGeneratedByUserName(options.preparedBy) || 'Al Bazzam Facilities Management';
     workbook.created = new Date();
 
     const sheetMeta = {
       managedBy,
       clientName,
       buildingName,
-      locationName
+      locationName,
+      preparedBy: getGeneratedByUserName(options.preparedBy)
     };
 
     // Group jobs by category.
@@ -1561,7 +1587,7 @@ export const exportHandoverTakeoverExcel = async (
       throw new Error('The uploaded template does not contain a worksheet.');
     }
 
-    workbook.creator = 'Al Bazzam Facilities Management';
+    workbook.creator = getGeneratedByUserName(meta.preparedBy) || 'Al Bazzam Facilities Management';
     workbook.created = new Date();
 
     const groupedByCategory = mappedJobs.reduce((acc, job) => {
