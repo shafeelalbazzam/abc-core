@@ -2351,3 +2351,86 @@ export function generateJobPrintHtml(job) {
 </body>
 </html>`;
 }
+
+// ==========================================
+// SNAG BATCHES (HANDOVER & TAKEOVER) SUPABASE SYNC
+// ==========================================
+
+export async function fetchSnagBatchesFromSupabase() {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true, data: [] };
+  try {
+    const { data, error } = await client
+      .from('facility_snag_batches')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(100);
+    if (error) {
+      return { success: false, error: error.message, data: [] };
+    }
+    const mapped = (data || []).map((row) => ({
+      id: row.id,
+      mode: row.mode || 'handover',
+      title: row.title || 'Snag Batch',
+      clusterId: row.cluster_id || '',
+      locationName: row.location_name || '',
+      buildingId: row.building_id || '',
+      buildingName: row.building_name || '',
+      clientName: row.client_name || '',
+      managedBy: row.managed_by || '',
+      inspectionDate: row.inspection_date || '',
+      meta: row.meta || {},
+      rows: Array.isArray(row.rows) ? row.rows : [],
+      savedBy: row.saved_by || 'User',
+      savedAt: row.updated_at || row.created_at || new Date().toISOString(),
+    }));
+    return { success: true, data: mapped };
+  } catch (e) {
+    return { success: false, error: e?.message || 'Failed to fetch snag batches', data: [] };
+  }
+}
+
+export async function syncSnagBatchToSupabase(batch) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
+  try {
+    const payload = {
+      id: String(batch.id),
+      mode: batch.mode === 'takeover' ? 'takeover' : 'handover',
+      title: String(batch.title || 'Snag Batch'),
+      cluster_id: batch.meta?.clusterId || batch.clusterId || null,
+      location_name: batch.locationName || batch.meta?.locationName || '',
+      building_id: batch.meta?.buildingId || batch.buildingId || null,
+      building_name: batch.buildingName || batch.meta?.buildingName || '',
+      client_name: batch.clientName || batch.meta?.clientName || '',
+      managed_by: batch.meta?.managedBy || '',
+      inspection_date: batch.meta?.inspectionDate || '',
+      meta: batch.meta || {},
+      rows: Array.isArray(batch.rows) ? batch.rows : [],
+      saved_by: batch.savedBy || 'User',
+      updated_at: new Date().toISOString(),
+    };
+    const { error } = await client.from('facility_snag_batches').upsert(payload);
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e?.message || 'Failed to save snag batch' };
+  }
+}
+
+export async function deleteSnagBatchFromSupabase(batchId) {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, localOnly: true };
+  try {
+    const { error } = await client
+      .from('facility_snag_batches')
+      .delete()
+      .eq('id', String(batchId));
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e?.message || 'Failed to delete snag batch' };
+  }
+}

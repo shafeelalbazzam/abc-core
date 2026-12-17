@@ -43,6 +43,9 @@ import {
   syncClusterToSupabase,
   saveClientsToStorage,
   syncClientToSupabase,
+  fetchSnagBatchesFromSupabase,
+  syncSnagBatchToSupabase,
+  deleteSnagBatchFromSupabase,
 } from '../../services/facilitiesService';
 import { isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
 import { saveAppSettingToSupabase } from '../../services/supabaseService';
@@ -536,6 +539,15 @@ export default function HandoverTakeoverManager({
             if (Array.isArray(remote.savedTakeoverBatches)) setSavedTakeoverBatches(remote.savedTakeoverBatches);
           })
           .catch(() => { });
+
+        fetchSnagBatchesFromSupabase().then((res) => {
+          if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
+            const ho = res.data.filter((b) => b.mode === 'handover');
+            const to = res.data.filter((b) => b.mode === 'takeover');
+            if (ho.length > 0) setSavedHandoverBatches(ho);
+            if (to.length > 0) setSavedTakeoverBatches(to);
+          }
+        });
       }
     }
   }, []);
@@ -611,13 +623,33 @@ export default function HandoverTakeoverManager({
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch { }
+      let dbSaved = false;
+      let dbError = '';
       if (isSupabaseConfigured()) {
+        const batchRes = await syncSnagBatchToSupabase(batch);
+        if (batchRes?.success) {
+          dbSaved = true;
+        } else if (batchRes?.error) {
+          dbError = batchRes.error;
+        }
         await saveAppSettingToSupabase('handover_takeover_state', payload);
       }
-      notify(
-        `Saved ${rowsToSave.length} ${mode === 'handover' ? 'Handover' : 'Takeover'} snag row(s)!`,
-        'success'
-      );
+      if (dbSaved) {
+        notify(
+          `Saved ${rowsToSave.length} ${mode === 'handover' ? 'Handover' : 'Takeover'} snag row(s) to Supabase DB!`,
+          'success'
+        );
+      } else if (dbError) {
+        notify(
+          `Saved locally (${rowsToSave.length} rows). Run supabase/migrations/20261217_snag_batches.sql for dedicated DB table (${dbError}).`,
+          'warning'
+        );
+      } else {
+        notify(
+          `Saved ${rowsToSave.length} ${mode === 'handover' ? 'Handover' : 'Takeover'} snag row(s)!`,
+          'success'
+        );
+      }
     } finally {
       setIsSavingBatch(false);
     }
@@ -638,11 +670,14 @@ export default function HandoverTakeoverManager({
     notify(`Loaded "${batch.title}"`, 'info');
   };
 
-  const handleDeleteSavedBatch = (batchId, batchMode) => {
+  const handleDeleteSavedBatch = async (batchId, batchMode) => {
     if (batchMode === 'handover') {
       setSavedHandoverBatches((prev) => prev.filter((b) => b.id !== batchId));
     } else {
       setSavedTakeoverBatches((prev) => prev.filter((b) => b.id !== batchId));
+    }
+    if (isSupabaseConfigured()) {
+      await deleteSnagBatchFromSupabase(batchId);
     }
     notify('Deleted saved snag batch.', 'info');
   };
@@ -679,14 +714,6 @@ export default function HandoverTakeoverManager({
       }));
     }
   }, [localBuildings, localClusters, isLoading, meta.buildingId, meta.buildingName, meta.clusterId, meta.locationName]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ mode, hasUploadedExcel, meta, rows }));
-    } catch (e) {
-      console.warn('Failed to persist Handover/Takeover state:', e);
-    }
-  }, [mode, meta, rows]);
 
   const notify = (msg, type = 'success') => {
     if (onShowToast) onShowToast(msg, type);
