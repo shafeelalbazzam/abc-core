@@ -2476,45 +2476,90 @@ export default function HandoverTakeoverManager({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div className="space-y-1 min-w-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="space-y-1.5 min-w-0">
+                        <span className="block text-[10px] font-semibold text-blue-700 dark:text-blue-300">Before Photo (N)</span>
                         {row.beforePhoto && (
-                          <img src={row.beforePhoto} alt="Before" className="w-full h-16 object-cover rounded-lg border border-neutral-200 dark:border-neutral-700" />
+                          <img src={row.beforePhoto} alt="Before" className="w-full h-20 object-cover rounded-lg border border-neutral-200 dark:border-neutral-700" />
                         )}
-                        <label className="cursor-pointer p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-600 bg-white/80 dark:bg-neutral-800">
-                          <Camera className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{row.beforePhoto ? 'Change Before' : 'Before Photo (N)'}</span>
-                          {!snagDisabled && (
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                if (file) handleRowPhotoUploadAndDetect(row.id, file);
-                              }}
-                            />
-                          )}
-                          {photoAiRowId === row.id && <span className="text-[10px] text-indigo-600">Analyzing…</span>}
-                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className={`p-2 rounded-lg border border-blue-400/70 flex items-center justify-center gap-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30 ${snagDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <Camera className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Camera</span>
+                            {!snagDisabled && (
+                              <input
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handleRowPhotoUploadAndDetect(row.id, file);
+                                }}
+                              />
+                            )}
+                          </label>
+                          <label className={`p-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 flex items-center justify-center gap-1 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 bg-white/80 dark:bg-neutral-800 ${snagDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{row.beforePhoto ? 'Replace' : 'Upload'}</span>
+                            {!snagDisabled && (
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handleRowPhotoUploadAndDetect(row.id, file);
+                                }}
+                              />
+                            )}
+                          </label>
+                        </div>
+                        {photoAiRowId === row.id && <span className="block text-[10px] text-indigo-600">Analyzing photo…</span>}
                       </div>
-                      <div className="space-y-1 min-w-0">
+
+                      <div className="space-y-1.5 min-w-0">
+                        <span className="block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">Closure Photo (S)</span>
                         {row.closurePhoto && (
-                          <img src={row.closurePhoto} alt="Closure" className="w-full h-16 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700" />
+                          <img src={row.closurePhoto} alt="Closure" className="w-full h-20 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700" />
                         )}
-                        <label className={`p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                          <Camera className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{row.closurePhoto ? 'Change After' : 'Closure Photo (S)'}</span>
-                          {!handoverDisabled && (
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => handlePhotoUpload(row.id, 'closurePhoto', e.target.files?.[0])}
-                            />
-                          )}
-                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className={`p-2 rounded-lg border border-emerald-500/70 flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <Camera className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Camera</span>
+                            {!handoverDisabled && (
+                              <input
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handlePhotoUpload(row.id, 'closurePhoto', file);
+                                }}
+                              />
+                            )}
+                          </label>
+                          <label className={`p-2 rounded-lg border border-dashed border-emerald-400 flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-neutral-800 ${handoverDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{row.closurePhoto ? 'Replace' : 'Upload'}</span>
+                            {!handoverDisabled && (
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handlePhotoUpload(row.id, 'closurePhoto', file);
+                                }}
+                              />
+                            )}
+                          </label>
+                        </div>
                       </div>
                     </div>
 
@@ -2551,9 +2596,9 @@ export default function HandoverTakeoverManager({
                     Status (O)
                   </th>
                   {mode === 'handover' && (
-                  <th className="p-2 border-r border-blue-600/40 bg-blue-600 text-white w-40">
-                    Assigned Eng / Sup
-                  </th>
+                    <th className="p-2 border-r border-blue-600/40 bg-blue-600 text-white w-40">
+                      Assigned Eng / Sup
+                    </th>
                   )}
                   <th className="p-2 border-r border-emerald-600/40 bg-emerald-600 text-white w-36">
                     Responsible (P)
@@ -2767,34 +2812,34 @@ export default function HandoverTakeoverManager({
 
                       {/* Assigned Engineer / Site Supervisor (per S.N) */}
                       {mode === 'handover' && (
-                      <td className="p-1.5 bg-blue-50/40 dark:bg-blue-950/10">
-                        {isCoordinatorOrManager ? (
-                          <select
-                            value={row.assignedEngineerId || ''}
-                            onChange={(e) => {
-                              const sup = engineerOptions.find((s) => String(s.id) === String(e.target.value));
-                              updateRow(row.id, {
-                                assignedEngineerId: sup ? String(sup.id) : '',
-                                assignedEngineerName: sup ? sup.name : '',
-                                ...(sup?.name ? { responsibleParty: sup.name } : {}),
-                              });
-                            }}
-                            className="w-full px-1.5 py-1 rounded border border-blue-300 dark:border-blue-700 bg-white dark:bg-neutral-800 text-[11px] font-semibold"
-                          >
-                            <option value="">Unassigned</option>
-                            {engineerOptions.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${rowEditable ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300' : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-500'}`}>
-                            {!rowEditable && <Lock className="w-3 h-3" />}
-                            <span>{row.assignedEngineerName || 'Unassigned'}</span>
-                          </span>
-                        )}
-                      </td>
+                        <td className="p-1.5 bg-blue-50/40 dark:bg-blue-950/10">
+                          {isCoordinatorOrManager ? (
+                            <select
+                              value={row.assignedEngineerId || ''}
+                              onChange={(e) => {
+                                const sup = engineerOptions.find((s) => String(s.id) === String(e.target.value));
+                                updateRow(row.id, {
+                                  assignedEngineerId: sup ? String(sup.id) : '',
+                                  assignedEngineerName: sup ? sup.name : '',
+                                  ...(sup?.name ? { responsibleParty: sup.name } : {}),
+                                });
+                              }}
+                              className="w-full px-1.5 py-1 rounded border border-blue-300 dark:border-blue-700 bg-white dark:bg-neutral-800 text-[11px] font-semibold"
+                            >
+                              <option value="">Unassigned</option>
+                              {engineerOptions.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${rowEditable ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300' : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-500'}`}>
+                              {!rowEditable && <Lock className="w-3 h-3" />}
+                              <span>{row.assignedEngineerName || 'Unassigned'}</span>
+                            </span>
+                          )}
+                        </td>
                       )}
 
                       {/* Column P: Responsible Party */}
