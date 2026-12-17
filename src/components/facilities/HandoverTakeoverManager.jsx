@@ -17,6 +17,7 @@ import {
   Loader2,
   Building2,
   Save,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   parseSnagExcelFile,
@@ -36,6 +37,8 @@ import {
   saveComplaintCategoriesToStorage,
   syncComplaintCategoryToSupabase,
   syncComplaintProblemToSupabase,
+  saveBuildingsToStorage,
+  syncBuildingToSupabase,
 } from '../../services/facilitiesService';
 import { isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
 import { saveAppSettingToSupabase } from '../../services/supabaseService';
@@ -123,6 +126,29 @@ function CatalogAutocomplete({
     setIsOpen(false);
   };
 
+  const handleInputBlur = () => {
+    const name = String(query || '').trim();
+    if (!name || disabled) {
+      setIsOpen(false);
+      return;
+    }
+    const exactOpt = options.find(
+      (option) => option.isCatalog !== false && String(option.label || '').trim().toLowerCase() === name.toLowerCase()
+    );
+    if (exactOpt) {
+      if (String(exactOpt.value) !== String(value) && String(exactOpt.label) !== String(value)) {
+        onSelect?.(exactOpt.value);
+      }
+      setIsOpen(false);
+      return;
+    }
+    if (canCreate && name !== String(value || '').trim()) {
+      void createOption();
+    } else {
+      setIsOpen(false);
+    }
+  };
+
   return (
     <div className="relative min-w-0" ref={containerRef}>
       {label && <label className={`mb-1 block font-semibold text-neutral-500 ${compact ? 'text-[10px]' : 'text-[10px]'}`}>{label}</label>}
@@ -131,15 +157,21 @@ function CatalogAutocomplete({
         value={query}
         disabled={disabled}
         onFocus={() => setIsOpen(true)}
+        onBlur={handleInputBlur}
         onChange={(event) => {
           setQuery(event.target.value);
           setIsOpen(true);
         }}
         onKeyDown={(event) => {
-          if (event.key !== 'Enter' || !isOpen) return;
+          if (event.key !== 'Enter') return;
           event.preventDefault();
-          if (matchingOptions.length) selectOption(matchingOptions[0]);
-          else createOption();
+          if (hasExactMatch && matchingOptions.length) {
+            selectOption(matchingOptions[0]);
+          } else if (canCreate && normalizedQuery && !hasExactMatch) {
+            void createOption();
+          } else if (matchingOptions.length) {
+            selectOption(matchingOptions[0]);
+          }
         }}
         placeholder={placeholder}
         className={`w-full rounded-lg border border-neutral-200 bg-white text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-white disabled:opacity-60 ${compact ? 'px-1.5 py-1 text-[11px]' : 'px-2 py-1.5 text-xs'}`}
@@ -151,7 +183,10 @@ function CatalogAutocomplete({
               key={`${option.value}-${option.sublabel || ''}`}
               type="button"
               role="option"
-              onClick={() => selectOption(option)}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                selectOption(option);
+              }}
               className="block w-full px-2.5 py-2 text-left text-xs text-neutral-800 hover:bg-blue-50 dark:text-neutral-100 dark:hover:bg-blue-950/50"
             >
               <span className="block truncate font-medium">{option.label}</span>
@@ -161,7 +196,10 @@ function CatalogAutocomplete({
           {canCreate && normalizedQuery && !hasExactMatch && (
             <button
               type="button"
-              onClick={createOption}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                void createOption();
+              }}
               className="flex w-full items-center gap-1.5 border-t border-neutral-100 px-2.5 py-2 text-left text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-neutral-800 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
@@ -234,8 +272,18 @@ export default function HandoverTakeoverManager({
   const [savedTakeoverBatches, setSavedTakeoverBatches] = useState([]);
   const [isSavingBatch, setIsSavingBatch] = useState(false);
   const [complaintCatalog, setComplaintCatalog] = useState(complaintCategories);
-  const canAddComplaintCatalog = ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER']
-    .includes(String(activeRole || '').toUpperCase());
+  const [localBuildings, setLocalBuildings] = useState(buildings);
+  useEffect(() => {
+    setLocalBuildings(Array.isArray(buildings) ? buildings : []);
+  }, [buildings]);
+  const roleUpper = String(activeRole || '').toUpperCase();
+  const canAddComplaintCatalog =
+    ['GROUP_CREATOR', 'ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'SUPERVISOR'].includes(roleUpper) ||
+    /ADMIN|MANAGER|COORDINATOR|ENGINEER|SUPERVISOR/.test(roleUpper);
+  const [showQuickCatalogAdd, setShowQuickCatalogAdd] = useState(false);
+  const [quickCategoryName, setQuickCategoryName] = useState('');
+  const [quickSubcategoryName, setQuickSubcategoryName] = useState('');
+  const [isSavingQuickCatalog, setIsSavingQuickCatalog] = useState(false);
   const [lockSnagCols, setLockSnagCols] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -668,12 +716,12 @@ export default function HandoverTakeoverManager({
       return;
     }
 
-    const nextCatalog = [...complaintCatalog, record].sort((a, b) => a.name.localeCompare(b.name));
+    const nextCatalog = [record, ...complaintCatalog.filter((c) => String(c.id) !== String(record.id))];
     saveComplaintCatalog(nextCatalog);
     if (onSelect) onSelect(record.name);
     else updateRow(rowId, { category: record.name, equipmentName: '' });
     notify(
-      result.localOnly ? `Category "${name}" added locally.` : `Category "${name}" added to the complaint catalog.`,
+      result.localOnly ? `Category "${name}" added locally and set first.` : `Category "${name}" added and set first.`,
       result.localOnly ? 'warning' : 'success'
     );
   };
@@ -716,15 +764,17 @@ export default function HandoverTakeoverManager({
       ? null
       : findCatalogCategory(categoryGuess);
     const selectedCategory = findCatalogCategory(row.category);
-    const targetCategory = inferredCategory || selectedCategory;
+    let targetCategory = inferredCategory || selectedCategory;
     if (!targetCategory) {
-      notify(
-        normalizeCatalogName(categoryGuess) === 'general maintenance'
-          ? 'Select a complaint category first, or add the inferred category from the category dropdown.'
-          : `No active "${categoryGuess}" category was found in the complaint catalog. Add it from the category dropdown, then add this problem.`,
-        'warning'
-      );
-      return;
+      const fallbackCatName = String(row.category || '').trim() || categoryGuess || 'General Maintenance';
+      const newCat = { id: `cat_${Date.now()}`, name: fallbackCatName, problems: [] };
+      const catRes = await syncComplaintCategoryToSupabase(newCat);
+      if (!catRes.success && !catRes.localOnly) {
+        notify(`Category was not saved: ${catRes.error || 'Supabase sync failed.'}`, 'error');
+        return;
+      }
+      targetCategory = newCat;
+      saveComplaintCatalog([newCat, ...complaintCatalog]);
     }
 
     const record = {
@@ -737,20 +787,155 @@ export default function HandoverTakeoverManager({
       return;
     }
 
-    const nextCatalog = complaintCatalog.map((category) =>
-      String(category.id) === String(targetCategory.id)
-        ? { ...category, problems: [...(category.problems || []), record].sort((a, b) => a.name.localeCompare(b.name)) }
-        : category
-    );
+    const updatedTargetCategory = {
+      ...targetCategory,
+      problems: [record, ...(targetCategory.problems || []).filter((p) => String(p.id) !== String(record.id))],
+    };
+    const nextCatalog = [
+      updatedTargetCategory,
+      ...complaintCatalog.filter((category) => String(category.id) !== String(targetCategory.id)),
+    ];
     saveComplaintCatalog(nextCatalog);
     if (onSelect) onSelect(targetCategory.name, record.name);
     else updateRow(row.id, { category: targetCategory.name, equipmentName: record.name });
     notify(
       result.localOnly
-        ? `Problem "${name}" added locally under ${targetCategory.name}.`
-        : `Problem "${name}" saved under ${targetCategory.name}.`,
+        ? `Subcategory "${name}" added locally under ${targetCategory.name} and set first.`
+        : `Subcategory "${name}" saved under ${targetCategory.name} and set first.`,
       result.localOnly ? 'warning' : 'success'
     );
+  };
+
+  const handleCreateBuilding = async (rawName) => {
+    const name = String(rawName || '').trim();
+    if (!name) return;
+    const normalized = normalizeCatalogName(name);
+    const existing = localBuildings.find(
+      (b) =>
+        (!meta.clusterId || String(b.clusterId) === String(meta.clusterId)) &&
+        (normalizeCatalogName(b.name) === normalized || normalizeCatalogName(b.buildingNumber) === normalized)
+    );
+    if (existing) {
+      const cluster = clusters.find((c) => String(c.id) === String(existing.clusterId));
+      setMeta((current) => ({
+        ...current,
+        buildingId: existing.id,
+        buildingName: existing.name,
+        clusterId: existing.clusterId || current.clusterId,
+        locationName: cluster?.name || current.locationName,
+      }));
+      return;
+    }
+    if (!canAddComplaintCatalog) {
+      notify('Only authorized staff can add a building.', 'warning');
+      return;
+    }
+
+    const targetClusterId = meta.clusterId || clusters[0]?.id || '';
+    const targetCluster = clusters.find((c) => String(c.id) === String(targetClusterId));
+    const newBld = {
+      id: `bld_${Date.now()}`,
+      clusterId: targetClusterId || null,
+      buildingNumber: name,
+      name,
+      supervisorId: null,
+      supervisorName: 'Not assigned',
+      isActive: true,
+    };
+    const res = await syncBuildingToSupabase(newBld);
+    if (!res.success && !res.localOnly) {
+      notify(`Building was not saved: ${res.error || 'Supabase sync failed.'}`, 'error');
+      return;
+    }
+    const nextBuildings = [newBld, ...localBuildings];
+    setLocalBuildings(nextBuildings);
+    saveBuildingsToStorage(nextBuildings);
+    setMeta((current) => ({
+      ...current,
+      buildingId: newBld.id,
+      buildingName: newBld.name,
+      clusterId: targetClusterId || current.clusterId,
+      locationName: targetCluster?.name || current.locationName,
+    }));
+    notify(
+      res.localOnly ? `Building "${name}" added locally.` : `Building "${name}" added & saved.`,
+      res.localOnly ? 'warning' : 'success'
+    );
+  };
+
+  const handleQuickAddCategoryAndSubcategory = async () => {
+    if (!canAddComplaintCatalog) {
+      notify('Only Admin, Manager, Coordinator, Site Supervisor, or Site Engineer can add categories.', 'warning');
+      return;
+    }
+    const catName = quickCategoryName.trim();
+    const subName = quickSubcategoryName.trim();
+    if (!catName) {
+      notify('Enter a Category name first.', 'warning');
+      return;
+    }
+
+    setIsSavingQuickCatalog(true);
+    try {
+      let targetCat = findCatalogCategory(catName);
+      let workingCatalog = [...complaintCatalog];
+
+      if (!targetCat) {
+        const newCat = { id: `cat_${Date.now()}`, name: catName, problems: [] };
+        const catRes = await syncComplaintCategoryToSupabase(newCat);
+        if (!catRes.success && !catRes.localOnly) {
+          notify(`Category was not saved: ${catRes.error || 'Supabase sync failed.'}`, 'error');
+          return;
+        }
+        targetCat = newCat;
+        workingCatalog = [newCat, ...workingCatalog];
+      } else {
+        workingCatalog = [targetCat, ...workingCatalog.filter((c) => String(c.id) !== String(targetCat.id))];
+      }
+
+      let addedProblemName = '';
+      if (subName) {
+        const existingProb = (targetCat.problems || []).find(
+          (p) => normalizeCatalogName(p.name) === normalizeCatalogName(subName)
+        );
+        if (existingProb) {
+          addedProblemName = existingProb.name;
+          targetCat = {
+            ...targetCat,
+            problems: [existingProb, ...(targetCat.problems || []).filter((p) => String(p.id) !== String(existingProb.id))],
+          };
+        } else {
+          const newProb = {
+            id: `prob_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: subName,
+          };
+          const probRes = await syncComplaintProblemToSupabase(newProb, targetCat.id);
+          if (!probRes.success && !probRes.localOnly) {
+            notify(`Subcategory was not saved: ${probRes.error || 'Supabase sync failed.'}`, 'error');
+            return;
+          }
+          addedProblemName = newProb.name;
+          targetCat = {
+            ...targetCat,
+            problems: [newProb, ...(targetCat.problems || [])],
+          };
+        }
+        workingCatalog = [targetCat, ...workingCatalog.filter((c) => String(c.id) !== String(targetCat.id))];
+      }
+
+      saveComplaintCatalog(workingCatalog);
+      setQuickCategoryName('');
+      setQuickSubcategoryName('');
+      setShowQuickCatalogAdd(false);
+      notify(
+        addedProblemName
+          ? `Added "${targetCat.name} → ${addedProblemName}" and set first in catalog.`
+          : `Added "${targetCat.name}" and set first in catalog.`,
+        'success'
+      );
+    } finally {
+      setIsSavingQuickCatalog(false);
+    }
   };
 
   const complaintCategoryOptions = (currentName = '') => {
@@ -1531,30 +1716,36 @@ export default function HandoverTakeoverManager({
             </div>
 
             <div>
-              <SearchableCombobox
+              <CatalogAutocomplete
                 label="Building / Project"
-                value={meta.buildingId}
-                onChange={(buildingId) => {
-                  const building = buildings.find((item) => String(item.id) === String(buildingId));
+                value={meta.buildingName || localBuildings.find((b) => String(b.id) === String(meta.buildingId))?.name || ''}
+                onSelect={(selectedVal) => {
+                  const building = localBuildings.find(
+                    (item) => String(item.id) === String(selectedVal) || String(item.name) === String(selectedVal)
+                  );
                   const cluster = clusters.find((item) => String(item.id) === String(building?.clusterId));
                   setMeta((current) => ({
                     ...current,
-                    buildingId,
-                    buildingName: building?.name || '',
-                    clusterId: building?.clusterId || '',
-                    locationName: cluster?.name || '',
+                    buildingId: building?.id || '',
+                    buildingName: building?.name || String(selectedVal || ''),
+                    clusterId: building?.clusterId || current.clusterId,
+                    locationName: cluster?.name || current.locationName,
                   }));
                 }}
-                options={buildings
+                options={localBuildings
                   .filter((building) => !meta.clusterId || String(building.clusterId) === String(meta.clusterId))
                   .map((building) => ({
-                    value: building.id,
-                    label: `${building.name} (${building.buildingNumber || 'No code'})`,
-                    sublabel: clusters.find((cluster) => String(cluster.id) === String(building.clusterId))?.name || '',
+                    value: building.name,
+                    label: building.name,
+                    sublabel: [
+                      building.buildingNumber && building.buildingNumber !== building.name ? building.buildingNumber : '',
+                      clusters.find((cluster) => String(cluster.id) === String(building.clusterId))?.name || '',
+                    ].filter(Boolean).join(' · '),
                   }))}
-                placeholder="Search building..."
-                searchPlaceholder="Filter buildings..."
-                allowCreate={false}
+                placeholder="Type or select building..."
+                canCreate={canAddComplaintCatalog}
+                createLabel="Add Building"
+                onCreate={handleCreateBuilding}
               />
             </div>
 
@@ -1818,11 +2009,74 @@ export default function HandoverTakeoverManager({
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Snag Row</span>
               </button>
+              {canAddComplaintCatalog && (
+                <button
+                  type="button"
+                  onClick={() => setShowQuickCatalogAdd((prev) => !prev)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-400/70 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200 flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Category / Subcategory</span>
+                </button>
+              )}
             </div>
             <span className="text-[11px] font-mono text-neutral-500">
               {rows.length} row(s) • {closedCount} closed
             </span>
           </div>
+
+          {canAddComplaintCatalog && showQuickCatalogAdd && (
+            <div className="order-3 rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/20 p-3 flex flex-col sm:flex-row sm:items-end gap-2.5 text-xs">
+              <div className="flex-1 min-w-0">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-200 mb-1">
+                  Category (New or Existing)
+                </label>
+                <input
+                  type="text"
+                  list="snag-quick-categories-list"
+                  value={quickCategoryName}
+                  onChange={(e) => setQuickCategoryName(e.target.value)}
+                  placeholder="e.g. HVAC, Plumbing, Civil..."
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-xs"
+                />
+                <datalist id="snag-quick-categories-list">
+                  {complaintCatalog.map((c) => (
+                    <option key={c.id} value={c.name} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="flex-1 min-w-0">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-200 mb-1">
+                  Subcategory / Problem (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={quickSubcategoryName}
+                  onChange={(e) => setQuickSubcategoryName(e.target.value)}
+                  placeholder="e.g. Chiller Valve Leak..."
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-xs"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleQuickAddCategoryAndSubcategory}
+                  disabled={isSavingQuickCatalog || !quickCategoryName.trim()}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isSavingQuickCatalog ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                  <span>Save &amp; Set First</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickCatalogAdd(false)}
+                  className="px-2.5 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 text-xs"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Mobile Card View (Android / iOS) */}
           <div className="order-4 md:hidden space-y-3">

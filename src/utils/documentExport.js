@@ -791,6 +791,34 @@ async function fillExcelJSSnagSheet(ws, workbook, jobsForSheet, meta = {}) {
         : todayStr
     );
 
+  // Apply Al Bazzam Logo Color Theme (Royal Blue #002B8C, Brand Green #009933, Soft Green/Blue tints)
+  const titleRow = ws.getRow(1);
+  for (let col = 1; col <= 20; col++) {
+    const c = titleRow.getCell(col);
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF002B8C' } };
+    c.font = { ...(c.font || {}), color: { argb: 'FFFFFFFF' }, bold: true };
+  }
+
+  for (const metaRowNum of [3, 4, 5]) {
+    const mRow = ws.getRow(metaRowNum);
+    for (let col = 1; col <= 20; col++) {
+      const c = mRow.getCell(col);
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE9F7EE' } };
+      c.font = { ...(c.font || {}), color: { argb: 'FF0F172A' } };
+    }
+  }
+
+  const headerRow = ws.getRow(9);
+  for (let col = 1; col <= 20; col++) {
+    const c = headerRow.getCell(col);
+    c.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: col <= 14 ? 'FF009933' : 'FF002B8C' }
+    };
+    c.font = { ...(c.font || {}), color: { argb: 'FFFFFFFF' }, bold: true };
+  }
+
   // Update only text values; retain the template formatting.
   setTemplateLabel(
     ws.getCell('A3'),
@@ -1051,13 +1079,13 @@ async function fillExcelJSSnagSheet(ws, workbook, jobsForSheet, meta = {}) {
       };
     }
 
-    // Apply blue-shade background color to odd S.N rows (1, 3, 5... = Excel rows 10, 12, 14...) and normal shade to even S.N rows (2, 4, 6... = Excel rows 11, 13, 15...).
+    // Apply soft Royal Blue tint (from Al Bazzam logo) to odd S.N rows (1, 3, 5...) and normal shade to even S.N rows (2, 4, 6...).
     const snNumber = i + 1;
     const rowFill = snNumber % 2 === 1
       ? {
         type: 'pattern',
         pattern: 'solid',
-        fgColor: { argb: 'FFD9E1F2' }
+        fgColor: { argb: 'FFEBF1FA' }
       }
       : {
         type: 'pattern',
@@ -1082,6 +1110,12 @@ async function fillExcelJSSnagSheet(ws, workbook, jobsForSheet, meta = {}) {
     formula: `SUM(J10:J${lastDataRow})`,
     result: totalCostSum
   };
+
+  for (let col = 1; col <= 20; col++) {
+    const c = totalRow.getCell(col);
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+    c.font = { ...(c.font || {}), color: { argb: 'FF002B8C' }, bold: true };
+  }
 
   // Ensure the total-row merge is at the correct row.
   try {

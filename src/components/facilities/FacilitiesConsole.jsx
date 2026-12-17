@@ -1497,7 +1497,21 @@ export default function FacilitiesConsole({
       <div className={`${mobileSectionOpen ? 'block' : 'hidden md:block'} md:flex-1 md:overflow-y-auto p-3 sm:p-6 space-y-4`}>
 
         {consoleTab === 'mail' && canReviewEmail && (
-          <EmailIntakeManager jobs={visibleJobs} onShowToast={onShowToast} onJobsChanged={loadDynamicData} />
+          <EmailIntakeManager
+            jobs={visibleJobs}
+            activeRole={activeRole}
+            currentUser={currentUser}
+            complaintCategories={complaintCategories}
+            clusters={clusters}
+            buildings={buildings}
+            units={units}
+            commonAreaSections={commonAreas}
+            supervisors={supervisors}
+            coworkers={coworkers}
+            clients={clients}
+            onShowToast={onShowToast}
+            onJobsChanged={loadDynamicData}
+          />
         )}
 
         {/* ================= VIEW 1: JOBS BOARD ================= */}

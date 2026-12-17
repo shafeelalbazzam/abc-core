@@ -281,8 +281,13 @@ export default function CreateJobModal({
   coworkers: propCoworkers = [],
   clients: propClients = [],
   complaintCategories: propComplaintCategories = [],
+  embeddedEmailMode = false,
+  emailReviewAs = 'NEW_REQUEST',
+  onEmailSubmit = null,
+  onEmailDecline = null,
+  emailSubmitting = false,
 }) {
-  const isEditMode = Boolean(initialJob);
+  const isEditMode = Boolean(initialJob && (!embeddedEmailMode || emailReviewAs === 'JOB_UPDATE'));
   const canAssignCoworkers = hasFacilityPermission(activeRole, 'ASSIGN_COWORKER');
 
   // Dynamic state for options so inline creates immediately reflect
@@ -335,6 +340,53 @@ export default function CreateJobModal({
   useEffect(() => {
     setCategories(Array.isArray(propComplaintCategories) ? propComplaintCategories : []);
   }, [propComplaintCategories]);
+
+  // Match text-based initialJob fields (e.g. from email intake) to directory IDs
+  useEffect(() => {
+    if (!initialJob) return;
+    if (initialJob.clusterName && clusters.length > 0 && !initialJob.clusterId) {
+      const target = initialJob.clusterName.trim().toLowerCase();
+      const matched = clusters.find(
+        (c) => (c.name || '').toLowerCase() === target || (c.code || '').toLowerCase() === target || (c.name || '').toLowerCase().includes(target)
+      );
+      if (matched) setClusterId(matched.id);
+    }
+    if (initialJob.building && buildings.length > 0 && !initialJob.buildingId) {
+      const target = initialJob.building.trim().toLowerCase();
+      const matched = buildings.find(
+        (b) => (b.name || '').toLowerCase() === target || (b.buildingNumber || '').toLowerCase() === target || (b.name || '').toLowerCase().includes(target)
+      );
+      if (matched) setBuildingId(matched.id);
+    }
+    if (initialJob.categoryName && categories.length > 0 && !initialJob.categoryId) {
+      const target = initialJob.categoryName.trim().toLowerCase();
+      const matchedCat = categories.find(
+        (c) => (c.name || '').toLowerCase() === target || (c.name || '').toLowerCase().includes(target) || target.includes((c.name || '').toLowerCase())
+      );
+      if (matchedCat) {
+        setCategoryId(matchedCat.id);
+        if (initialJob.problemName && !initialJob.problemId) {
+          const pTarget = initialJob.problemName.trim().toLowerCase();
+          const matchedProb = (matchedCat.problems || []).find(
+            (p) => (p.name || '').toLowerCase() === pTarget || (p.name || '').toLowerCase().includes(pTarget)
+          );
+          if (matchedProb) {
+            setProblemId(matchedProb.id);
+          } else {
+            setProblemId('other_custom');
+            setCustomProblemName(initialJob.problemName);
+          }
+        }
+      } else {
+        setCategoryId('other');
+        setCustomCategoryName(initialJob.categoryName);
+        if (initialJob.problemName) {
+          setProblemId('other_custom');
+          setCustomProblemName(initialJob.problemName);
+        }
+      }
+    }
+  }, [initialJob, clusters, buildings, categories]);
 
   // Form Fields
   const [clusterId, setClusterId] = useState(() => {
@@ -395,11 +447,11 @@ export default function CreateJobModal({
   const [technicianSearch, setTechnicianSearch] = useState('');
   const [notifyViaTelegram, setNotifyViaTelegram] = useState(true);
   const [manualJobId, setManualJobId] = useState('');
-  const [parsedCsrNo, setParsedCsrNo] = useState('');
-  const [parsedLoggedDate, setParsedLoggedDate] = useState('');
-  const [parsedPriorityDays, setParsedPriorityDays] = useState(null);
+  const [parsedCsrNo, setParsedCsrNo] = useState(() => (embeddedEmailMode ? initialJob?.csrComplaintNo || '' : ''));
+  const [parsedLoggedDate, setParsedLoggedDate] = useState(() => (embeddedEmailMode ? initialJob?.loggedDate || '' : ''));
+  const [parsedPriorityDays, setParsedPriorityDays] = useState(() => (embeddedEmailMode && initialJob?.priorityDays ? Number(initialJob.priorityDays) : null));
   const [parsedDear, setParsedDear] = useState('');
-  const [parsedBuildingName, setParsedBuildingName] = useState('');
+  const [parsedBuildingName, setParsedBuildingName] = useState(() => (embeddedEmailMode ? initialJob?.building || '' : ''));
   const formRef = useRef(null);
   const scanInputRef = useRef(null);
   const complaintPhotoInputRef = useRef(null);
@@ -1051,6 +1103,10 @@ export default function CreateJobModal({
         updatedAt: now,
       };
 
+      if (embeddedEmailMode && onEmailSubmit) {
+        onEmailSubmit({ ...updatedJob, reviewAs: 'JOB_UPDATE', linkedJobId: initialJob.id }, { notifyViaTelegram });
+        return;
+      }
       if (onUpdateJob) {
         onUpdateJob(updatedJob, { notifyViaTelegram });
       }
@@ -1138,6 +1194,10 @@ export default function CreateJobModal({
         updatedAt: now,
       };
 
+      if (embeddedEmailMode && onEmailSubmit) {
+        onEmailSubmit({ ...newJob, reviewAs: 'NEW_REQUEST' }, { notifyViaTelegram });
+        return;
+      }
       onCreateJob(newJob, { notifyViaTelegram });
       onClose();
     }
@@ -1159,14 +1219,16 @@ export default function CreateJobModal({
       {/* Page Header */}
       <div className="px-4 sm:px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/50 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back</span>
-          </button>
+          {!embeddedEmailMode && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+          )}
           <div className="w-10 h-10 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             {isEditMode ? <Edit2 className="w-5 h-5" /> : <Wrench className="w-5 h-5" />}
           </div>
@@ -1905,20 +1967,45 @@ export default function CreateJobModal({
 
         {/* Form Actions Footer */}
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-medium"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors shadow-sm flex items-center gap-2"
-          >
-            {isEditMode ? <Edit2 className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
-            <span>{isEditMode ? 'Save Changes & Update Work Order' : 'Create & Dispatch Work Order'}</span>
-          </button>
+          {embeddedEmailMode ? (
+            <>
+              {onEmailDecline && (
+                <button
+                  type="button"
+                  onClick={onEmailDecline}
+                  disabled={emailSubmitting}
+                  className="px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-medium disabled:opacity-50"
+                >
+                  Mark unrelated
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={emailSubmitting}
+                className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors shadow-sm flex items-center gap-2 disabled:opacity-50"
+              >
+                {emailSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                <span>{emailReviewAs === 'JOB_UPDATE' ? 'Approve work-order update' : 'Approve & create work order'}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors shadow-sm flex items-center gap-2"
+              >
+                {isEditMode ? <Edit2 className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
+                <span>{isEditMode ? 'Save Changes & Update Work Order' : 'Create & Dispatch Work Order'}</span>
+              </button>
+            </>
+          )}
         </div>
       </form>
     </div>
