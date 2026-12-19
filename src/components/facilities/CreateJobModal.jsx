@@ -39,6 +39,7 @@ import {
   parseWorkOrderImageWithAI,
   detectCategoryRule,
   analyzeSnagPhotoWithAI,
+  fixGrammarWithAI,
 } from '../../services/aiService';
 
 /**
@@ -1618,11 +1619,27 @@ export default function CreateJobModal({
 
           {/* Detailed Description */}
           <div>
-            <label className="block text-neutral-500 dark:text-neutral-400 font-mono mb-1">
-              Services Detail / Problem Description:
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-neutral-500 dark:text-neutral-400 font-mono">
+                Services Detail / Problem Description:
+              </label>
+              <button
+                type="button"
+                disabled={!servicesDetail.trim()}
+                onClick={async () => {
+                  const fixed = await fixGrammarWithAI(servicesDetail);
+                  if (fixed) setServicesDetail(fixed);
+                  onShowToast?.('Grammar & spelling corrected.', 'success');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold hover:bg-indigo-100 disabled:opacity-40"
+              >
+                <Sparkles className="w-2.5 h-2.5" />
+                <span>Fix Grammar</span>
+              </button>
+            </div>
             <textarea
               rows={2}
+              spellCheck={true}
               value={servicesDetail}
               onChange={(e) => setServicesDetail(e.target.value)}
               placeholder="Describe specific symptoms, exact leak location, or tenant observations..."

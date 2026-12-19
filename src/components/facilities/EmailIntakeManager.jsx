@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Mail, RefreshCw, Search, Clock3, Paperclip, Sparkles,
   XCircle, Send, Mic, Loader2, ExternalLink, Inbox,
-  ArrowLeft, ChevronLeft, ChevronRight, Archive, Reply, CheckCircle2,
+  ArrowLeft, ChevronLeft, ChevronRight, Archive, Reply, CheckCircle2, Wrench, Edit3, X,
 } from 'lucide-react';
 import {
   approveEmailIntake,
@@ -10,11 +10,15 @@ import {
   getEmailIntakeMessage,
   listEmailIntakeMessages,
   saveEmailReplyDraft,
+  sendEmailReply,
+  sendNewEmail,
   syncEmailMailboxes,
+  subscribeToEmailIntakeRealtime,
 } from '../../services/emailIntakeService';
 import {
   draftEmailReplyWithAI,
   detectCategoryRule,
+  fixGrammarWithAI,
 } from '../../services/aiService';
 import CreateJobModal from './CreateJobModal';
 
@@ -213,11 +217,21 @@ export default function EmailIntakeManager({
   const [replyRecipient, setReplyRecipient] = useState('');
   const [pendingOnly, setPendingOnly] = useState(true);
   const [folder, setFolder] = useState('inbox'); // 'inbox' | 'all' | 'received' | 'sent' | 'reviewed'
+  const userEmail = String(currentUser?.email || '').trim().toLowerCase();
+  const [mailboxScope, setMailboxScope] = useState(() => (userEmail ? 'mine' : 'all')); // 'all' | 'mine'
+  const [showWorkOrderForm, setShowWorkOrderForm] = useState(false);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draftingReply, setDraftingReply] = useState(false);
+  const [fixingGrammar, setFixingGrammar] = useState(false);
+  const [isDictatingReply, setIsDictatingReply] = useState(false);
+  const [showCompose, setShowCompose] = useState(false);
+  const [composeTo, setComposeTo] = useState('');
+  const [composeSubject, setComposeSubject] = useState('');
+  const [composeBody, setComposeBody] = useState('');
+  const [sendingCompose, setSendingCompose] = useState(false);
   const [error, setError] = useState('');
   const [syncSummary, setSyncSummary] = useState('');
   const [fillVersion, setFillVersion] = useState(0);
@@ -232,7 +246,7 @@ export default function EmailIntakeManager({
     setLoading(true);
     setError('');
     try {
-      const result = await listEmailIntakeMessages(pendingOnly);
+      const result = await listEmailIntakeMessages(false);
       const nextMessages = Array.isArray(result.messages) ? result.messages : [];
       const previousIds = knownMessageIdsRef.current;
       const newInbound = notifyNew && previousIds
@@ -272,7 +286,11 @@ export default function EmailIntakeManager({
     setSelected(message);
     setJobDraft(buildDraftFromEmail(message, jobs, complaintCategories));
     setFillVersion((v) => v + 1);
-    setReplyRecipient(message?.direction === 'INBOUND' ? message?.sender_email || '' : '');
+    setReplyRecipient(
+      message?.direction === 'INBOUND'
+        ? message?.sender_email || ''
+        : message?.recipient_email || ''
+    );
     setReplyText('');
   };
 
@@ -281,10 +299,16 @@ export default function EmailIntakeManager({
   }, [pendingOnly]);
 
   useEffect(() => {
+    const unsubscribe = subscribeToEmailIntakeRealtime(() => {
+      void loadMessages(true, true, false);
+    });
     const timer = window.setInterval(() => {
       void loadMessages(true, true, false);
-    }, 60_000);
-    return () => window.clearInterval(timer);
+    }, 15_000);
+    return () => {
+      if (unsubscribe) unsubscribe();
+      window.clearInterval(timer);
+    };
   }, [pendingOnly]);
 
   useEffect(() => () => speechRef.current?.abort?.(), []);
@@ -292,6 +316,7 @@ export default function EmailIntakeManager({
   const handleSelect = async (message) => {
     setSelectedId(message.id);
     selectedIdRef.current = message.id;
+    setShowWorkOrderForm(false);
     setError('');
     try { await loadMessageDetail(message.id); }
     catch (loadError) { setError(loadError.message || 'Could not open this email conversation.'); }
@@ -397,7 +422,67 @@ export default function EmailIntakeManager({
     }
   };
 
+  const handleSendCompose = async (e) => {
+    e?.preventDefault();
+    if (!composeTo.trim() || !composeBody.trim()) return;
+    setSendingCompose(true);
+    setError('');
+    try {
+      await sendNewEmail(composeTo.trim(), composeSubject.trim() || '(no subject)', composeBody.trim());
+      onShowToast?.(`Email sent to ${composeTo.trim()}!`, 'success');
+      setShowCompose(false);
+      setComposeTo('');
+      setComposeSubject('');
+      setComposeBody('');
+      setFolder('sent');
+      await loadMessages(false, false, false);
+    } catch (sendError) {
+      setError(sendError.message || 'Could not send email.');
+    } finally {
+      setSendingCompose(false);
+    }
+  };
+
+  const handleSendReply = async () => {
+    if (!selected || !replyText.trim() || !replyRecipient.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await sendEmailReply(selected.id, replyText, replyRecipient, `Re: ${selected.subject || ''}`);
+      onShowToast?.(`Reply sent to ${replyRecipient}!`, 'success');
+      setReplyText('');
+      await loadMessages(true, false, false);
+    } catch (sendError) {
+      setError(sendError.message || 'Could not send reply.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFixReplyGrammar = async () => {
+    if (!replyText.trim()) return;
+    setFixingGrammar(true);
+    try {
+      const fixed = await fixGrammarWithAI(replyText);
+      if (fixed) setReplyText(fixed);
+      onShowToast?.('Grammar and spelling corrected.', 'success');
+    } catch (err) {
+      setError(err?.message || 'Could not check grammar.');
+    } finally {
+      setFixingGrammar(false);
+    }
+  };
+
+  const stopReplyDictation = () => {
+    try { speechRef.current?.stop?.(); } catch { }
+    setIsDictatingReply(false);
+  };
+
   const startReplyDictation = () => {
+    if (isDictatingReply) {
+      stopReplyDictation();
+      return;
+    }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setError('Voice typing is not available in this browser. Type your reply instead.');
@@ -405,18 +490,39 @@ export default function EmailIntakeManager({
     }
     const recognizer = new SpeechRecognition();
     recognizer.lang = navigator.language || 'en-US';
-    recognizer.interimResults = false;
-    recognizer.continuous = false;
+    recognizer.interimResults = true;
+    recognizer.continuous = true;
+    const baseText = replyText.trim();
     recognizer.onresult = (event) => {
-      const phrase = event.results?.[0]?.[0]?.transcript || '';
-      setReplyText((previous) => `${previous}${previous ? ' ' : ''}${phrase}`);
+      let fullTranscript = '';
+      for (let i = 0; i < event.results.length; i++) {
+        fullTranscript += event.results[i][0].transcript;
+      }
+      const cleanLive = fullTranscript.trim();
+      setReplyText(baseText ? `${baseText} ${cleanLive}` : cleanLive);
     };
-    recognizer.onerror = () => setError('Voice typing stopped. Check microphone permission or type your reply.');
+    recognizer.onend = () => setIsDictatingReply(false);
+    recognizer.onerror = () => {
+      setIsDictatingReply(false);
+      setError('Voice typing stopped. Check microphone permission or type your reply.');
+    };
     speechRef.current = recognizer;
+    setIsDictatingReply(true);
     recognizer.start();
   };
 
-  const filteredMessages = messages.filter((message) => {
+  const matchesMailboxScope = (message) => {
+    if (mailboxScope !== 'mine' || !userEmail) return true;
+    const mBox = String(message.mailbox_email || '').trim().toLowerCase();
+    const sMail = String(message.sender_email || '').trim().toLowerCase();
+    const rMail = String(message.recipient_email || '').trim().toLowerCase();
+    return mBox === userEmail || sMail === userEmail || rMail === userEmail;
+  };
+
+  const scopedMessages = messages.filter(matchesMailboxScope);
+
+  const filteredMessages = scopedMessages.filter((message) => {
+    if (folder === 'inbox' && message.review_status !== 'PENDING_REVIEW') return false;
     if (folder === 'received' && message.direction !== 'INBOUND') return false;
     if (folder === 'sent' && message.direction !== 'OUTBOUND') return false;
     if (folder === 'reviewed' && message.review_status === 'PENDING_REVIEW') return false;
@@ -470,15 +576,17 @@ export default function EmailIntakeManager({
 
   return (
     <section className="min-w-0 space-y-3 text-neutral-900 dark:text-neutral-100">
-      {/* Gmail-style Top Search & Action Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-[#f6f8fc] px-4 py-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 md:flex-row md:items-center md:justify-between">
+      {/* Gmail-style Top Search & Action Bar (Pinned at Top on Scroll) */}
+      <div className="sticky top-0 z-20 flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-[#f6f8fc]/95 backdrop-blur px-4 py-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900/95 md:flex-row md:items-center md:justify-between">
         <div className="flex items-center gap-3 shrink-0">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400">
             <Mail className="h-5 w-5" />
           </span>
           <div>
             <h2 className="text-sm font-bold leading-tight">Al Bazzam Mail</h2>
-            <p className="text-[11px] text-neutral-500">Work-order inbox & AI review</p>
+            <p className="text-[11px] text-neutral-500">
+              {userEmail ? `Signed in: ${currentUser.email}` : 'Work-order inbox & AI review'}
+            </p>
           </div>
         </div>
 
@@ -516,17 +624,48 @@ export default function EmailIntakeManager({
       {syncSummary && <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">{syncSummary}</p>}
       {error && <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">{error}</div>}
 
-      {/* Gmail-style Main Shell: Left Folder Rail + Message List / Thread View */}
-      <div className="flex min-h-[70dvh] flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-950 md:flex-row">
-        {/* Left Navigation Rail (Gmail folders) */}
-        <aside className="shrink-0 border-b border-neutral-200 bg-[#f6f8fc] p-2 dark:border-neutral-800 dark:bg-neutral-900/70 md:w-52 md:border-b-0 md:border-r md:py-3 md:pr-2 md:pl-0">
+      {/* Gmail-style Main Shell: Left Folder Rail (Fixed) + Scrollable Message List / Thread View */}
+      <div className="flex flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-950 md:h-[72dvh] md:min-h-[540px] md:flex-row">
+        {/* Left Navigation Rail (Gmail folders - stays pinned) */}
+        <aside className="shrink-0 border-b border-neutral-200 bg-[#f6f8fc] p-2 dark:border-neutral-800 dark:bg-neutral-900/70 md:w-52 md:border-b-0 md:border-r md:py-3 md:pr-2 md:pl-0 md:overflow-y-auto space-y-3">
+          <div className="px-1 md:px-3">
+            <button
+              type="button"
+              onClick={() => setShowCompose(true)}
+              className="w-full md:w-auto inline-flex items-center justify-center gap-2 rounded-2xl bg-[#c2e7ff] px-4 py-2.5 text-xs font-bold text-[#001d35] shadow-sm hover:shadow transition dark:bg-blue-900 dark:text-blue-100"
+            >
+              <Edit3 className="h-4 w-4" />
+              <span>Compose</span>
+            </button>
+          </div>
+          {userEmail && (
+            <div className="px-2 md:px-3">
+              <div className="grid grid-cols-2 rounded-lg bg-neutral-200/70 p-0.5 text-[10px] font-semibold dark:bg-neutral-800">
+                <button
+                  type="button"
+                  onClick={() => setMailboxScope('all')}
+                  className={`rounded-md py-1 transition-colors ${mailboxScope === 'all' ? 'bg-white text-[#0b57d0] shadow-xs dark:bg-neutral-900 dark:text-blue-300' : 'text-neutral-600 dark:text-neutral-400'}`}
+                >
+                  All Mailboxes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMailboxScope('mine')}
+                  className={`rounded-md py-1 truncate px-1 transition-colors ${mailboxScope === 'mine' ? 'bg-white text-[#0b57d0] shadow-xs dark:bg-neutral-900 dark:text-blue-300' : 'text-neutral-600 dark:text-neutral-400'}`}
+                  title={currentUser?.email}
+                >
+                  My Mail
+                </button>
+              </div>
+            </div>
+          )}
           <nav className="flex gap-1 overflow-x-auto md:flex-col">
             {[
-              { id: 'inbox', label: 'Inbox', icon: Inbox, count: messages.filter((m) => m.review_status === 'PENDING_REVIEW').length },
-              { id: 'all', label: 'All Mail', icon: Mail, count: null },
-              { id: 'received', label: 'Received', icon: ArrowLeft, count: null },
-              { id: 'sent', label: 'Sent', icon: Send, count: null },
-              { id: 'reviewed', label: 'Reviewed', icon: CheckCircle2, count: null },
+              { id: 'inbox', label: 'Inbox', icon: Inbox, count: scopedMessages.filter((m) => m.review_status === 'PENDING_REVIEW').length },
+              { id: 'all', label: 'All Mail', icon: Mail, count: scopedMessages.length },
+              { id: 'received', label: 'Received', icon: ArrowLeft, count: scopedMessages.filter((m) => m.direction === 'INBOUND').length },
+              { id: 'sent', label: 'Sent', icon: Send, count: scopedMessages.filter((m) => m.direction === 'OUTBOUND').length },
+              { id: 'reviewed', label: 'Reviewed', icon: CheckCircle2, count: scopedMessages.filter((m) => m.review_status !== 'PENDING_REVIEW').length },
             ].map((item) => {
               const Icon = item.icon;
               const isActive = folder === item.id;
@@ -535,11 +674,10 @@ export default function EmailIntakeManager({
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectFolder(item.id)}
-                  className={`flex shrink-0 items-center justify-between gap-2 rounded-full md:rounded-l-none md:rounded-r-full px-4 py-2 text-xs transition-colors ${
-                    isActive
+                  className={`flex shrink-0 items-center justify-between gap-2 rounded-full md:rounded-l-none md:rounded-r-full px-4 py-2 text-xs transition-colors ${isActive
                       ? 'bg-[#d3e3fd] font-bold text-[#041e49] dark:bg-blue-950/70 dark:text-blue-200'
                       : 'font-medium text-neutral-700 hover:bg-neutral-200/60 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                  }`}
+                    }`}
                 >
                   <span className="flex items-center gap-2.5">
                     <Icon className="h-4 w-4 shrink-0" />
@@ -556,8 +694,8 @@ export default function EmailIntakeManager({
           </nav>
         </aside>
 
-        {/* Right Main Pane: Either Gmail Inbox List OR Opened Email Thread */}
-        <div className="min-w-0 flex-1 flex flex-col bg-white dark:bg-neutral-950">
+        {/* Right Main Pane: Either Gmail Inbox List OR Opened Email Thread (scrolls independently) */}
+        <div className="min-w-0 min-h-0 flex-1 flex flex-col overflow-hidden bg-white dark:bg-neutral-950">
           {!selected ? (
             <>
               {/* List Toolbar */}
@@ -583,9 +721,8 @@ export default function EmailIntakeManager({
                         key={message.id}
                         type="button"
                         onClick={() => void handleSelect(message)}
-                        className={`group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:shadow-[inset_1px_0_0_#dadce0,inset_-1px_0_0_#dadce0] hover:bg-[#f2f6fc] dark:hover:bg-neutral-900 ${
-                          isUnread ? 'bg-white dark:bg-neutral-950' : 'bg-[#f2f6fc]/40 dark:bg-neutral-900/30'
-                        }`}
+                        className={`group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:shadow-[inset_1px_0_0_#dadce0,inset_-1px_0_0_#dadce0] hover:bg-[#f2f6fc] dark:hover:bg-neutral-900 ${isUnread ? 'bg-white dark:bg-neutral-950' : 'bg-[#f2f6fc]/40 dark:bg-neutral-900/30'
+                          }`}
                       >
                         <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${getAvatarColor(message.sender_email || message.sender_name)}`}>
                           {getSenderInitial(message.sender_name, message.sender_email)}
@@ -596,13 +733,12 @@ export default function EmailIntakeManager({
                         </span>
 
                         <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold shrink-0 ${
-                            message.review_status === 'PENDING_REVIEW'
+                          <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold shrink-0 ${message.review_status === 'PENDING_REVIEW'
                               ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                               : message.review_status === 'JOB_CREATED' || message.review_status === 'JOB_UPDATED'
                                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                                 : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
-                          }`}>
+                            }`}>
                             {message.classification?.replaceAll('_', ' ') || message.review_status}
                           </span>
                           <p className="min-w-0 truncate text-xs">
@@ -646,6 +782,20 @@ export default function EmailIntakeManager({
                   >
                     <ArrowLeft className="h-4 w-4" /> Back
                   </button>
+                  {isPendingInbound && (
+                    <button
+                      type="button"
+                      onClick={() => setShowWorkOrderForm((prev) => !prev)}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                        showWorkOrderForm
+                          ? 'bg-[#0b57d0] text-white'
+                          : 'border border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200'
+                      }`}
+                    >
+                      <Wrench className="h-3.5 w-3.5" />
+                      <span>{showWorkOrderForm ? 'Hide Work Order Form' : 'Create / Update Work Order'}</span>
+                    </button>
+                  )}
                   {isPendingInbound && (
                     <button
                       type="button"
@@ -790,52 +940,74 @@ export default function EmailIntakeManager({
                   )}
                 </div>
 
-                {/* Exact New Work Order Form (Embedded) */}
+                {/* Exact New Work Order Form (Toggleable via Switch Button) */}
                 {isPendingInbound && (
                   <div className="space-y-3 rounded-2xl border border-neutral-200 bg-neutral-50/50 p-3 sm:p-4 dark:border-neutral-800 dark:bg-neutral-900/20">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h4 className="text-sm font-bold">Work Order Suggestion & Dispatch</h4>
-                        <p className="mt-0.5 text-[11px] text-neutral-500">Auto-filled from mail content using the Work Order form. Nothing changes until you approve.</p>
+                        <p className="mt-0.5 text-[11px] text-neutral-500">
+                          {showWorkOrderForm
+                            ? 'Auto-filled from mail content using the Work Order form. Nothing changes until you approve.'
+                            : 'Toggle the switch to open the Work Order form for this email.'}
+                        </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            if (!selected) return;
-                            setJobDraft(buildDraftFromEmail(selected, jobs, complaintCategories));
-                            setFillVersion((v) => v + 1);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          role="switch"
+                          aria-checked={showWorkOrderForm}
+                          onClick={() => setShowWorkOrderForm((prev) => !prev)}
+                          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                            showWorkOrderForm
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200'
+                          }`}
                         >
-                          <Sparkles className="h-3 w-3" /> Fill from mail
+                          <span className={`inline-block h-2.5 w-2.5 rounded-full ${showWorkOrderForm ? 'bg-white' : 'bg-neutral-400'}`} />
+                          <span>{showWorkOrderForm ? 'Work Order Form: ON' : 'Work Order Form: OFF'}</span>
                         </button>
-                        <div className="flex rounded-full bg-neutral-200/70 p-0.5 text-[11px] dark:bg-neutral-800">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              updateJobField('reviewAs', 'NEW_REQUEST');
-                              setFillVersion((v) => v + 1);
-                            }}
-                            className={`rounded-full px-3 py-1 font-semibold ${jobDraft.reviewAs === 'NEW_REQUEST' ? 'bg-white text-blue-700 shadow-sm dark:bg-neutral-900 dark:text-blue-300' : 'text-neutral-600 dark:text-neutral-400'}`}
-                          >
-                            Create new
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              updateJobField('reviewAs', 'JOB_UPDATE');
-                              setFillVersion((v) => v + 1);
-                            }}
-                            className={`rounded-full px-3 py-1 font-semibold ${jobDraft.reviewAs === 'JOB_UPDATE' ? 'bg-white text-blue-700 shadow-sm dark:bg-neutral-900 dark:text-blue-300' : 'text-neutral-600 dark:text-neutral-400'}`}
-                          >
-                            Update existing
-                          </button>
-                        </div>
+                        {showWorkOrderForm && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!selected) return;
+                                setJobDraft(buildDraftFromEmail(selected, jobs, complaintCategories));
+                                setFillVersion((v) => v + 1);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            >
+                              <Sparkles className="h-3 w-3" /> Fill from mail
+                            </button>
+                            <div className="flex rounded-full bg-neutral-200/70 p-0.5 text-[11px] dark:bg-neutral-800">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updateJobField('reviewAs', 'NEW_REQUEST');
+                                  setFillVersion((v) => v + 1);
+                                }}
+                                className={`rounded-full px-3 py-1 font-semibold ${jobDraft.reviewAs === 'NEW_REQUEST' ? 'bg-white text-blue-700 shadow-sm dark:bg-neutral-900 dark:text-blue-300' : 'text-neutral-600 dark:text-neutral-400'}`}
+                              >
+                                Create new
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updateJobField('reviewAs', 'JOB_UPDATE');
+                                  setFillVersion((v) => v + 1);
+                                }}
+                                className={`rounded-full px-3 py-1 font-semibold ${jobDraft.reviewAs === 'JOB_UPDATE' ? 'bg-white text-blue-700 shadow-sm dark:bg-neutral-900 dark:text-blue-300' : 'text-neutral-600 dark:text-neutral-400'}`}
+                              >
+                                Update existing
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    {jobDraft.reviewAs === 'JOB_UPDATE' && (
+                    {showWorkOrderForm && jobDraft.reviewAs === 'JOB_UPDATE' && (
                       <label className="block text-[11px] font-semibold">
                         Work order to update
                         <select
@@ -856,32 +1028,34 @@ export default function EmailIntakeManager({
                       </label>
                     )}
 
-                    <CreateJobModal
-                      key={`${selected.id}-${jobDraft.reviewAs}-${jobDraft.linkedJobId || 'new'}-${fillVersion}`}
-                      activeRole={activeRole}
-                      currentUser={currentUser}
-                      initialJob={jobDraft}
-                      existingJobsCount={jobs.length}
-                      complaintCategories={complaintCategories}
-                      clusters={clusters}
-                      buildings={buildings}
-                      units={units}
-                      commonAreaSections={commonAreaSections}
-                      supervisors={supervisors}
-                      coworkers={coworkers}
-                      clients={clients}
-                      onShowToast={onShowToast}
-                      embeddedEmailMode={true}
-                      emailReviewAs={jobDraft.reviewAs}
-                      onEmailSubmit={handleApproveSubmittedJob}
-                      onEmailDecline={handleDecline}
-                      emailSubmitting={busy}
-                    />
+                    {showWorkOrderForm && (
+                      <CreateJobModal
+                        key={`${selected.id}-${jobDraft.reviewAs}-${jobDraft.linkedJobId || 'new'}-${fillVersion}`}
+                        activeRole={activeRole}
+                        currentUser={currentUser}
+                        initialJob={jobDraft}
+                        existingJobsCount={jobs.length}
+                        complaintCategories={complaintCategories}
+                        clusters={clusters}
+                        buildings={buildings}
+                        units={units}
+                        commonAreaSections={commonAreaSections}
+                        supervisors={supervisors}
+                        coworkers={coworkers}
+                        clients={clients}
+                        onShowToast={onShowToast}
+                        embeddedEmailMode={true}
+                        emailReviewAs={jobDraft.reviewAs}
+                        onEmailSubmit={handleApproveSubmittedJob}
+                        onEmailDecline={handleDecline}
+                        emailSubmitting={busy}
+                      />
+                    )}
                   </div>
                 )}
 
-                {/* Gmail-style Reply Box */}
-                {selected.direction === 'INBOUND' && (
+                {/* Gmail-style Reply / Follow-up Box (Available for both Received and Sent conversations) */}
+                {(selected.direction === 'INBOUND' || selected.direction === 'OUTBOUND') && (
                   <div ref={replyBoxRef} className="space-y-2.5 rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900/40">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-bold">
@@ -909,26 +1083,49 @@ export default function EmailIntakeManager({
                       value={replyText}
                       onChange={(event) => setReplyText(event.target.value)}
                       rows={4}
+                      spellCheck={true}
                       placeholder="Write or dictate a reply…"
                       className="w-full resize-y rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs leading-relaxed outline-none focus:border-blue-400 dark:border-neutral-700 dark:bg-neutral-900"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[10px] text-neutral-500">Saved drafts are stored in outbox and not sent automatically.</p>
-                      <div className="flex items-center gap-2">
+                      <p className="text-[10px] text-neutral-500">
+                        {isDictatingReply ? 'Listening live… speak clearly, text appears as you speak.' : 'Red underline shows spelling/grammar issues. Click Fix Grammar or Send Reply.'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={startReplyDictation}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-neutral-300 px-3 text-[11px] font-semibold hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-semibold ${
+                            isDictatingReply
+                              ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                              : 'border-neutral-300 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800'
+                          }`}
                         >
-                          <Mic className="h-3 w-3" /> Dictate
+                          <Mic className="h-3 w-3" /> {isDictatingReply ? 'Stop Voice' : 'Dictate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleFixReplyGrammar}
+                          disabled={fixingGrammar || !replyText.trim()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-indigo-300 bg-indigo-50 px-3 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                        >
+                          {fixingGrammar ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />} Fix Grammar
                         </button>
                         <button
                           type="button"
                           onClick={handleSaveReply}
                           disabled={busy || !replyText.trim()}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#0b57d0] px-4 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-neutral-300 bg-white px-3.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
                         >
-                          <Send className="h-3 w-3" /> Save reply draft
+                          Save Draft
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSendReply}
+                          disabled={busy || !replyText.trim() || !replyRecipient.trim()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-emerald-600 px-4 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <Send className="h-3 w-3" /> Send Reply
                         </button>
                       </div>
                     </div>
@@ -939,6 +1136,91 @@ export default function EmailIntakeManager({
           )}
         </div>
       </div>
+
+      {/* Gmail-style Compose New Email Modal */}
+      {showCompose && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-3 sm:p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleSendCompose}
+            className="w-full max-w-xl rounded-2xl border border-neutral-200 bg-white shadow-2xl overflow-hidden dark:border-neutral-800 dark:bg-neutral-950"
+          >
+            <div className="flex items-center justify-between bg-[#f2f6fc] px-4 py-3 border-b border-neutral-200 dark:bg-neutral-900 dark:border-neutral-800">
+              <span className="text-xs font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                <Edit3 className="h-3.5 w-3.5 text-[#0b57d0]" />
+                New Message
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCompose(false)}
+                className="rounded-full p-1 text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-2.5 text-xs">
+              <input
+                type="email"
+                required
+                value={composeTo}
+                onChange={(e) => setComposeTo(e.target.value)}
+                placeholder="To (recipient email)"
+                className="w-full rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 outline-none focus:border-blue-400 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900"
+              />
+              <input
+                type="text"
+                value={composeSubject}
+                onChange={(e) => setComposeSubject(e.target.value)}
+                placeholder="Subject"
+                className="w-full rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 outline-none focus:border-blue-400 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900"
+              />
+              <textarea
+                rows={6}
+                required
+                spellCheck={true}
+                value={composeBody}
+                onChange={(e) => setComposeBody(e.target.value)}
+                placeholder="Write your email message…"
+                className="w-full resize-y rounded-lg border border-neutral-200 bg-white px-3 py-2 leading-relaxed outline-none focus:border-blue-400 dark:border-neutral-700 dark:bg-neutral-900"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 px-4 py-3 dark:border-neutral-800">
+              <button
+                type="button"
+                disabled={fixingGrammar || !composeBody.trim()}
+                onClick={async () => {
+                  setFixingGrammar(true);
+                  try {
+                    const fixed = await fixGrammarWithAI(composeBody);
+                    if (fixed) setComposeBody(fixed);
+                    onShowToast?.('Grammar & spelling corrected.', 'success');
+                  } finally {
+                    setFixingGrammar(false);
+                  }
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-indigo-300 bg-indigo-50 px-3 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+              >
+                {fixingGrammar ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />} Fix Grammar
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCompose(false)}
+                  className="inline-flex h-8 items-center rounded-full border border-neutral-300 px-3.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200"
+                >
+                  Discard
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingCompose || !composeTo.trim() || !composeBody.trim()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#0b57d0] px-4 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {sendingCompose ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />} Send
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </section>
   );
 }

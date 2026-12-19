@@ -37,6 +37,12 @@ async function fallbackDirectEmailIntake(client, action, payload = {}) {
     );
   }
 
+  if (action === 'SEND_REPLY' || action === 'SEND_NEW') {
+    throw new Error(
+      'Sending emails requires the Supabase Edge Function "email-review" to be deployed with SMTP_HOST / SMTP_USER / SMTP_PASSWORD (or RESEND_API_KEY) in Supabase Edge Function Secrets.'
+    );
+  }
+
   if (action === 'LIST') {
     let query = client
       .from('facility_email_messages')
@@ -176,3 +182,55 @@ export const saveEmailReplyDraft = (id, bodyText, recipientEmail, subject = '') 
   recipientEmail,
   subject,
 });
+
+export const sendEmailReply = (id, bodyText, recipientEmail, subject = '') => emailIntakeRequest('SEND_REPLY', {
+  id,
+  bodyText,
+  recipientEmail,
+  subject,
+});
+
+export const sendNewEmail = (recipientEmail, subject, bodyText) => emailIntakeRequest('SEND_NEW', {
+  recipientEmail,
+  subject,
+  bodyText,
+});
+
+export function subscribeToEmailIntakeRealtime(onMailChange) {
+  const client = getSupabaseClient();
+  if (!client || typeof onMailChange !== 'function') return null;
+
+  try {
+    let timer = null;
+    const trigger = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        onMailChange();
+      }, 300);
+    };
+
+    const channelId = `email_intake_realtime_${Math.random().toString(36).slice(2, 9)}`;
+    const channel = client
+      .channel(channelId)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'facility_email_messages' },
+        trigger
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'facility_email_outbox' },
+        trigger
+      )
+      .subscribe();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      try {
+        client.removeChannel(channel);
+      } catch { }
+    };
+  } catch {
+    return null;
+  }
+}

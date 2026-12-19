@@ -69,6 +69,7 @@ import {
   syncTeamMemberToSupabase,
   deleteTeamMemberFromSupabase,
   fetchAllAppSettingsFromSupabase,
+  subscribeToTeamAndSettingsRealtime,
 } from './services/supabaseService';
 
 export default function App() {
@@ -92,6 +93,7 @@ export default function App() {
   });
 
   const [cmsSubTab, setCmsSubTab] = useState('services');
+  const [facilitiesSubTab, setFacilitiesSubTab] = useState('jobs');
   const [theme, setTheme] = useState(() => {
     try {
       const saved = localStorage.getItem('abc_theme');
@@ -494,8 +496,21 @@ export default function App() {
       } catch { }
     }, 8000);
 
+    const unsubscribeTeamAndSettings = subscribeToTeamAndSettingsRealtime({
+      onTeamChange: async () => {
+        const remoteTeam = await fetchTeamMembersFromSupabase();
+        if (remoteTeam && Array.isArray(remoteTeam)) {
+          setTeamMembers(remoteTeam);
+        }
+      },
+      onSettingsChange: async () => {
+        await fetchAllAppSettingsFromSupabase();
+      },
+    });
+
     return () => {
       if (unsubscribe) unsubscribe();
+      if (unsubscribeTeamAndSettings) unsubscribeTeamAndSettings();
       clearInterval(interval);
     };
   }, [supabaseVersion]);
@@ -533,6 +548,21 @@ export default function App() {
     const handleAppToast = (event) => showToast(event.detail || {});
     window.addEventListener('abc:app-toast', handleAppToast);
     return () => window.removeEventListener('abc:app-toast', handleAppToast);
+  }, []);
+
+  // Enable native browser red-underline spellcheck across all forms
+  useEffect(() => {
+    const enableSpellcheck = (e) => {
+      const el = e?.target;
+      if (!el || (el.tagName !== 'TEXTAREA' && el.tagName !== 'INPUT')) return;
+      if (el.tagName === 'INPUT' && !['text', 'search', 'email', ''].includes(el.type)) return;
+      if (el.getAttribute('spellcheck') !== 'false') {
+        el.spellcheck = true;
+        el.setAttribute('spellcheck', 'true');
+      }
+    };
+    document.addEventListener('focusin', enableSpellcheck);
+    return () => document.removeEventListener('focusin', enableSpellcheck);
   }, []);
 
   // Auth Handlers
@@ -1360,6 +1390,8 @@ export default function App() {
         setActiveTab={setActiveTab}
         cmsSubTab={cmsSubTab}
         setCmsSubTab={setCmsSubTab}
+        facilitiesSubTab={facilitiesSubTab}
+        setFacilitiesSubTab={setFacilitiesSubTab}
         ticketCount={userTickets.filter((t) => t.status !== 'Resolved').length}
         urgentTicketCount={urgentTicketCount}
         isCollapsed={isSidebarCollapsed}
@@ -1482,6 +1514,8 @@ export default function App() {
             <FacilitiesConsole
               currentUser={currentUser}
               isAdmin={isITAdmin}
+              activeSubTab={facilitiesSubTab}
+              setActiveSubTab={setFacilitiesSubTab}
               onShowToast={showToast}
             />
           )}
@@ -1540,6 +1574,8 @@ export default function App() {
           setActiveTab={setActiveTab}
           cmsSubTab={cmsSubTab}
           setCmsSubTab={setCmsSubTab}
+          facilitiesSubTab={facilitiesSubTab}
+          setFacilitiesSubTab={setFacilitiesSubTab}
           ticketCount={userTickets.filter((t) => t.status !== 'Resolved').length}
           theme={theme}
           setTheme={setTheme}

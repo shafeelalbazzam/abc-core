@@ -33,3 +33,9 @@ CREATE POLICY "Public Snag Batches Access"
   WITH CHECK (true);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.facility_snag_batches TO anon, authenticated, service_role;
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.facility_snag_batches;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;

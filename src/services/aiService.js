@@ -1783,6 +1783,63 @@ export async function draftEmailReplyWithAI({ subject = '', bodyText = '', langu
   throw new Error('Configure a Gemini, OpenAI, or Claude API key to draft an email reply.');
 }
 
+export async function fixGrammarWithAI(text = '') {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+
+  const localFix = (str) =>
+    str
+      .replace(/\s+/g, ' ')
+      .replace(/\s+([,.!?;:])/g, '$1')
+      .replace(/(^\s*[a-z])|([.!?]\s+[a-z])/g, (m) => m.toUpperCase())
+      .trim();
+
+  const config = getOpenAIConfig();
+  const prompt = `Fix spelling, grammar, and punctuation mistakes in the text below while keeping the exact same meaning and language. Return JSON with one key: correctedText.\n\nText:\n${clean.slice(0, 12000)}`;
+
+  try {
+    if (config.provider === 'gemini' && config.geminiApiKey?.trim()) {
+      const result = await callGeminiJSON({
+        apiKey: config.geminiApiKey.trim(),
+        model: normalizeGeminiModel(config.geminiModel),
+        prompt,
+      });
+      if (result?.correctedText) return String(result.correctedText).trim();
+    }
+    if (config.provider === 'claude') {
+      const result = await callClaudeText({
+        model: config.claudeModel || DEFAULT_CLAUDE_MODEL,
+        system: 'You fix spelling, grammar, and punctuation mistakes cleanly without changing meaning. Return only the corrected text.',
+        prompt: `Fix spelling, grammar, and punctuation in this text without changing its meaning:\n\n${clean.slice(0, 12000)}`,
+        maxTokens: 900,
+      });
+      if (result) return String(result).trim();
+    }
+    if (config.apiKey?.trim()) {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey.trim()}` },
+        body: JSON.stringify({
+          model: config.model || 'gpt-4o-mini',
+          messages: [
+            { role: 'system', content: 'Fix spelling, grammar, and punctuation mistakes without changing meaning. Return JSON { "correctedText": "..." }.' },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const parsed = JSON.parse(data?.choices?.[0]?.message?.content || '{}');
+        if (parsed?.correctedText) return String(parsed.correctedText).trim();
+      }
+    }
+  } catch { }
+
+  return localFix(clean);
+}
+
 export async function localizeAssistantReplyWithAI({ reply = '', userText = '', languageHint = '' } = {}) {
   const source = String(reply || '').trim();
   if (!source || !String(userText || '').trim()) return source;

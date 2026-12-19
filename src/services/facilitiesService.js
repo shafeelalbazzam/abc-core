@@ -169,9 +169,43 @@ export const FACILITY_PERMISSIONS = {
   MANAGE_ROLES: ['GROUP_CREATOR', 'ADMIN'],
 };
 
+export const ROLE_PERMISSIONS_STORAGE_KEY = 'abc_facility_role_permissions';
+
+export function getFacilityPermissionsMatrix() {
+  const base = {};
+  for (const [cap, roles] of Object.entries(FACILITY_PERMISSIONS)) {
+    base[cap] = [...roles];
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(ROLE_PERMISSIONS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          for (const cap of Object.keys(FACILITY_PERMISSIONS)) {
+            if (Array.isArray(parsed[cap])) {
+              base[cap] = Array.from(new Set(['GROUP_CREATOR', 'ADMIN', ...parsed[cap]]));
+            }
+          }
+        }
+      }
+    }
+  } catch { }
+  return base;
+}
+
+export function saveFacilityPermissionsMatrixToLocal(matrix) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ROLE_PERMISSIONS_STORAGE_KEY, JSON.stringify(matrix));
+    }
+  } catch { }
+}
+
 export function hasFacilityPermission(role, capability) {
   const norm = normalizeFacilityRole(role);
-  const allowed = FACILITY_PERMISSIONS[capability];
+  const matrix = getFacilityPermissionsMatrix();
+  const allowed = matrix[capability] || FACILITY_PERMISSIONS[capability];
   if (!allowed) return false;
   return allowed.includes(norm);
 }
@@ -2382,6 +2416,7 @@ export async function fetchSnagBatchesFromSupabase() {
       meta: row.meta || {},
       rows: Array.isArray(row.rows) ? row.rows : [],
       savedBy: row.saved_by || 'User',
+      savedById: row.meta?.savedById || '',
       savedAt: row.updated_at || row.created_at || new Date().toISOString(),
     }));
     return { success: true, data: mapped };
@@ -2405,7 +2440,10 @@ export async function syncSnagBatchToSupabase(batch) {
       client_name: batch.clientName || batch.meta?.clientName || '',
       managed_by: batch.meta?.managedBy || '',
       inspection_date: batch.meta?.inspectionDate || '',
-      meta: batch.meta || {},
+      meta: {
+        ...(batch.meta || {}),
+        ...(batch.savedById ? { savedById: String(batch.savedById) } : {}),
+      },
       rows: Array.isArray(batch.rows) ? batch.rows : [],
       saved_by: batch.savedBy || 'User',
       updated_at: new Date().toISOString(),
@@ -2432,5 +2470,76 @@ export async function deleteSnagBatchFromSupabase(batchId) {
     return { success: true };
   } catch (e) {
     return { success: false, error: e?.message || 'Failed to delete snag batch' };
+  }
+}
+
+export function subscribeToFacilitiesTablesRealtime(onTableChange) {
+  const client = getSupabaseClient();
+  if (!client || typeof onTableChange !== 'function') return null;
+
+  try {
+    let timer = null;
+    const trigger = (table) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        onTableChange(table);
+      }, 300);
+    };
+
+    const channelId = `facilities_tables_realtime_${Math.random().toString(36).slice(2, 9)}`;
+    const channel = client.channel(channelId);
+    const tables = [
+      'clusters',
+      'buildings',
+      'flats',
+      'common_areas',
+      'clients',
+      'complaint_categories',
+      'complaint_problems',
+    ];
+    tables.forEach((table) => {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table },
+        () => trigger(table)
+      );
+    });
+    channel.subscribe();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      try {
+        client.removeChannel(channel);
+      } catch { }
+    };
+  } catch (err) {
+    console.warn('Failed to subscribe to facilities tables realtime:', err);
+    return null;
+  }
+}
+
+export function subscribeToSnagBatchesRealtime(onBatchChange) {
+  const client = getSupabaseClient();
+  if (!client || typeof onBatchChange !== 'function') return null;
+
+  try {
+    const channelId = `snag_batches_realtime_${Math.random().toString(36).slice(2, 9)}`;
+    const channel = client
+      .channel(channelId)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'facility_snag_batches' },
+        (payload) => onBatchChange(payload)
+      )
+      .subscribe();
+
+    return () => {
+      try {
+        client.removeChannel(channel);
+      } catch { }
+    };
+  } catch (err) {
+    console.warn('Failed to subscribe to snag batches realtime:', err);
+    return null;
   }
 }

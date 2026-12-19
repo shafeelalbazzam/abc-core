@@ -513,6 +513,11 @@ export const fetchAllAppSettingsFromSupabase = async () => {
           localStorage.setItem('abc_general_settings', JSON.stringify(map.general));
         } catch { }
       }
+      if (map.facility_role_permissions) {
+        try {
+          localStorage.setItem('abc_facility_role_permissions', JSON.stringify(map.facility_role_permissions));
+        } catch { }
+      }
     }
     return map;
   } catch (err) {
@@ -537,5 +542,54 @@ export const saveAppSettingToSupabase = async (key, value) => {
     return { success: true };
   } catch (err) {
     return { success: false, error: err?.message || 'Network error' };
+  }
+};
+
+export const subscribeToTeamAndSettingsRealtime = ({ onTeamChange, onSettingsChange } = {}) => {
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  try {
+    const channelId = `team_settings_realtime_${Math.random().toString(36).slice(2, 9)}`;
+    const channel = client
+      .channel(channelId)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'team_members' },
+        () => {
+          onTeamChange?.();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_settings' },
+        (payload) => {
+          const row = payload?.new;
+          if (row?.key && typeof window !== 'undefined') {
+            try {
+              if (row.key === 'facility_role_permissions') {
+                localStorage.setItem('abc_facility_role_permissions', JSON.stringify(row.value));
+              } else if (row.key === 'telegram') {
+                localStorage.setItem('abc_telegram_gateway_config', JSON.stringify(row.value));
+              } else if (row.key === 'ai') {
+                localStorage.setItem('abc_openai_settings', JSON.stringify(row.value));
+              } else if (row.key === 'general') {
+                localStorage.setItem('abc_general_settings', JSON.stringify(row.value));
+              }
+            } catch { }
+          }
+          onSettingsChange?.(row);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      try {
+        client.removeChannel(channel);
+      } catch { }
+    };
+  } catch (err) {
+    console.warn('Failed to subscribe to team & settings realtime:', err);
+    return null;
   }
 };

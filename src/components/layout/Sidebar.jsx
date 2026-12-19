@@ -25,7 +25,13 @@ import {
   Handshake,
   Plus,
   Wrench,
-  Receipt
+  Receipt,
+  Mail,
+  MapPin,
+  Tag,
+  CheckCircle2,
+  ClipboardList,
+  Shield,
 } from 'lucide-react';
 
 export default function Sidebar({
@@ -33,6 +39,8 @@ export default function Sidebar({
   setActiveTab,
   cmsSubTab,
   setCmsSubTab,
+  facilitiesSubTab,
+  setFacilitiesSubTab,
   ticketCount,
   urgentTicketCount,
   isCollapsed,
@@ -114,6 +122,17 @@ export default function Sidebar({
             icon: Building2,
             badge: 'CONSOLE',
             badgeClass: 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold',
+            subItems: [
+              { id: 'jobs', label: 'Live Jobs & Work Orders', icon: Wrench },
+              { id: 'handover', label: 'Handover & Takeover', icon: ClipboardList },
+              { id: 'approvals', label: 'Multi-Tier Approvals', icon: CheckCircle2 },
+              { id: 'mail', label: 'Email Conversations', icon: Mail },
+              { id: 'quotations', label: 'Quotations Studio', icon: FileText },
+              { id: 'locations', label: 'Clusters & Buildings', icon: MapPin },
+              { id: 'clients', label: 'Clients Directory', icon: Users },
+              { id: 'categories', label: 'Complaint Categories', icon: Tag },
+              { id: 'roster', label: 'Team Roster', icon: Shield },
+            ],
           },
           {
             id: 'portal',
@@ -267,7 +286,11 @@ export default function Sidebar({
                       <div className="ml-6 pl-2.5 border-l border-neutral-200 dark:border-neutral-800 space-y-1 py-1">
                         {item.subItems.map((sub) => {
                           const SubIcon = sub.icon;
-                          const isSubActive = item.id === 'cms' ? cmsSubTab === sub.id : false;
+                          const isSubActive = item.id === 'cms'
+                            ? cmsSubTab === sub.id
+                            : item.id === 'facilities'
+                              ? facilitiesSubTab === sub.id
+                              : false;
 
                           return (
                             <button
@@ -276,6 +299,8 @@ export default function Sidebar({
                               onClick={() => {
                                 if (item.id === 'cms') {
                                   setCmsSubTab(sub.id);
+                                } else if (item.id === 'facilities') {
+                                  setFacilitiesSubTab?.(sub.id);
                                 }
                               }}
                               className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs transition-colors cursor-pointer ${isSubActive

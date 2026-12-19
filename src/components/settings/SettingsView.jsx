@@ -33,6 +33,10 @@ import {
   getTelegramConfig,
   saveTelegramConfigToSupabase,
   testTelegramConnection,
+  FACILITY_PERMISSIONS,
+  FACILITY_ROLES,
+  getFacilityPermissionsMatrix,
+  saveFacilityPermissionsMatrixToLocal,
 } from '../../services/facilitiesService';
 import {
   getOpenAIConfig,
@@ -47,9 +51,17 @@ import {
   normalizeGeminiModel,
 } from '../../services/aiService';
 
-export default function SettingsView({ theme, setTheme, onShowToast }) {
-  const [activeTab, setActiveTab] = useState('general'); // 'general' | 'supabase' | 'telegram' | 'ai' | 'backend' | 'branding'
+export default function SettingsView({ theme, setTheme, currentUser = null, isAdmin = false, onShowToast }) {
+  const [activeTab, setActiveTab] = useState('general'); // 'general' | 'supabase' | 'telegram' | 'ai' | 'backend' | 'branding' | 'permissions'
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
+
+  const roleText = `${currentUser?.role || ''} ${currentUser?.roleTitle || ''} ${currentUser?.department || ''}`.toLowerCase();
+  const canManagePermissions = Boolean(
+    isAdmin ||
+    /\b(admin|administrator|super admin|system administrator|staff director|it|it support|it admin|software engineer)\b/.test(roleText)
+  );
+  const [rolePermissionsMatrix, setRolePermissionsMatrix] = useState(getFacilityPermissionsMatrix);
+  const [isSavingPermissions, setIsSavingPermissions] = useState(false);
 
   useEffect(() => {
     const onMobileBack = (e) => {
@@ -549,6 +561,14 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
               icon: Shield,
               iconColor: 'text-purple-600 bg-purple-500/10',
             },
+            ...(canManagePermissions ? [{
+              id: 'permissions',
+              title: 'User Permissions (Admin & IT)',
+              subtitle: 'Dynamic role access matrix synced with Supabase',
+              icon: Key,
+              iconColor: 'text-rose-600 bg-rose-500/10',
+              activeDot: true,
+            }] : []),
           ].map((item) => {
             const Icon = item.icon;
             return (
@@ -679,6 +699,19 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
           <Shield className={`w-4 h-4 ${activeTab === 'branding' ? 'text-emerald-400' : ''}`} />
           <span>Company & SLA Policy</span>
         </button>
+
+        {canManagePermissions && (
+          <button
+            onClick={() => setActiveTab('permissions')}
+            className={`flex items-center gap-2 px-4 py-2 rounded text-xs font-mono font-semibold transition-colors whitespace-nowrap ${activeTab === 'permissions'
+              ? 'bg-neutral-900 text-white dark:bg-neutral-800'
+              : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900'
+              }`}
+          >
+            <Key className={`w-4 h-4 ${activeTab === 'permissions' ? 'text-rose-400' : ''}`} />
+            <span>User Permissions</span>
+          </button>
+        )}
       </div>
 
       {/* Tab Content Wrapper (Hidden on Mobile List Page 1, Shown on Mobile Detail Page 2 & Desktop) */}
@@ -1420,6 +1453,113 @@ DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* TAB 6: DYNAMIC USER PERMISSIONS (ADMIN & IT ONLY) */}
+      {activeTab === 'permissions' && canManagePermissions && (
+        <div className="bg-white dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl p-5 sm:p-6 shadow-xs space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-4">
+            <div>
+              <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                <Key className="w-4 h-4 text-rose-500" />
+                <span>Dynamic Role &amp; User Permissions</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                  Admin &amp; IT Only
+                </span>
+              </h3>
+              <p className="text-xs text-neutral-500 mt-1">
+                Configure dynamic capabilities per role. Changes save to Supabase (<code>app_settings.facility_role_permissions</code>) and apply immediately. Admin &amp; Group Creator always retain full access.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const defaults = {};
+                  for (const [cap, roles] of Object.entries(FACILITY_PERMISSIONS)) {
+                    defaults[cap] = [...roles];
+                  }
+                  setRolePermissionsMatrix(defaults);
+                  onShowToast?.({ type: 'info', message: 'Reset matrix to defaults. Click Save Permissions to persist.' });
+                }}
+                className="px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                Reset Defaults
+              </button>
+              <button
+                type="button"
+                disabled={isSavingPermissions}
+                onClick={async () => {
+                  setIsSavingPermissions(true);
+                  try {
+                    saveFacilityPermissionsMatrixToLocal(rolePermissionsMatrix);
+                    if (isSupabaseConfigured()) {
+                      await saveAppSettingToSupabase('facility_role_permissions', rolePermissionsMatrix);
+                    }
+                    onShowToast?.({ type: 'success', message: 'User permissions saved dynamically to Supabase!' });
+                  } finally {
+                    setIsSavingPermissions(false);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+              >
+                {isSavingPermissions ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                <span>Save Permissions</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-neutral-200 dark:border-neutral-800 text-[11px] font-mono uppercase text-neutral-500">
+                  <th className="py-2.5 pr-4">Permission / Capability</th>
+                  {['ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'COWORKER'].map((rKey) => (
+                    <th key={rKey} className="py-2.5 px-3 text-center whitespace-nowrap">
+                      {FACILITY_ROLES[rKey]?.name || rKey}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-900">
+                {Object.keys(FACILITY_PERMISSIONS).map((cap) => {
+                  const allowed = rolePermissionsMatrix[cap] || FACILITY_PERMISSIONS[cap] || [];
+                  return (
+                    <tr key={cap} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-900/40">
+                      <td className="py-2.5 pr-4 font-mono font-semibold text-neutral-800 dark:text-neutral-200">
+                        {cap.replace(/_/g, ' ')}
+                      </td>
+                      {['ADMIN', 'MANAGER', 'COORDINATOR', 'ENGINEER', 'COWORKER'].map((rKey) => {
+                        const lockedAdmin = rKey === 'ADMIN';
+                        const checked = lockedAdmin ? true : allowed.includes(rKey);
+                        return (
+                          <td key={rKey} className="py-2.5 px-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={lockedAdmin}
+                              onChange={(e) => {
+                                const isChecked = e.target.checked;
+                                setRolePermissionsMatrix((prev) => {
+                                  const current = prev[cap] || FACILITY_PERMISSIONS[cap] || [];
+                                  const nextRoles = isChecked
+                                    ? Array.from(new Set(['GROUP_CREATOR', 'ADMIN', ...current, rKey]))
+                                    : current.filter((r) => r !== rKey);
+                                  return { ...prev, [cap]: nextRoles };
+                                });
+                              }}
+                              className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 cursor-pointer"
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
       </div>

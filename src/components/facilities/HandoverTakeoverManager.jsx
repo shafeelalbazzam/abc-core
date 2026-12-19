@@ -46,6 +46,7 @@ import {
   fetchSnagBatchesFromSupabase,
   syncSnagBatchToSupabase,
   deleteSnagBatchFromSupabase,
+  subscribeToSnagBatchesRealtime,
 } from '../../services/facilitiesService';
 import { isSupabaseConfigured, getSupabaseClient } from '../../lib/supabaseClient';
 import { saveAppSettingToSupabase } from '../../services/supabaseService';
@@ -490,6 +491,7 @@ export default function HandoverTakeoverManager({
   }, [complaintCategories]);
 
   useEffect(() => {
+    const supabaseReady = isSupabaseConfigured();
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
@@ -505,14 +507,16 @@ export default function HandoverTakeoverManager({
         if (Array.isArray(parsed.takeoverRows) && parsed.takeoverRows.length > 0) {
           setTakeoverRows(parsed.takeoverRows.map((r, i) => ({ ...r, sn: i + 1 })));
         }
-        if (Array.isArray(parsed.savedHandoverBatches)) setSavedHandoverBatches(parsed.savedHandoverBatches);
-        if (Array.isArray(parsed.savedTakeoverBatches)) setSavedTakeoverBatches(parsed.savedTakeoverBatches);
+        if (!supabaseReady) {
+          if (Array.isArray(parsed.savedHandoverBatches)) setSavedHandoverBatches(parsed.savedHandoverBatches);
+          if (Array.isArray(parsed.savedTakeoverBatches)) setSavedTakeoverBatches(parsed.savedTakeoverBatches);
+        }
       }
     } catch (e) {
       console.warn('Failed to restore Handover/Takeover state:', e);
     }
 
-    if (isSupabaseConfigured()) {
+    if (supabaseReady) {
       const client = getSupabaseClient();
       if (client) {
         client
@@ -535,24 +539,39 @@ export default function HandoverTakeoverManager({
             if (Array.isArray(remote.takeoverRows) && remote.takeoverRows.length > 0) {
               setTakeoverRows(remote.takeoverRows.map((r, i) => ({ ...r, sn: i + 1 })));
             }
-            if (Array.isArray(remote.savedHandoverBatches)) setSavedHandoverBatches(remote.savedHandoverBatches);
-            if (Array.isArray(remote.savedTakeoverBatches)) setSavedTakeoverBatches(remote.savedTakeoverBatches);
           })
           .catch(() => { });
 
         fetchSnagBatchesFromSupabase().then((res) => {
-          if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
-            const ho = res.data.filter((b) => b.mode === 'handover');
-            const to = res.data.filter((b) => b.mode === 'takeover');
-            if (ho.length > 0) setSavedHandoverBatches(ho);
-            if (to.length > 0) setSavedTakeoverBatches(to);
+          if (res?.success && Array.isArray(res.data)) {
+            setSavedHandoverBatches(res.data.filter((b) => b.mode === 'handover'));
+            setSavedTakeoverBatches(res.data.filter((b) => b.mode === 'takeover'));
+          } else {
+            setSavedHandoverBatches([]);
+            setSavedTakeoverBatches([]);
           }
         });
       }
     }
+
+    const unsubscribeSnags = supabaseReady
+      ? subscribeToSnagBatchesRealtime(() => {
+          fetchSnagBatchesFromSupabase().then((res) => {
+            if (res?.success && Array.isArray(res.data)) {
+              setSavedHandoverBatches(res.data.filter((b) => b.mode === 'handover'));
+              setSavedTakeoverBatches(res.data.filter((b) => b.mode === 'takeover'));
+            }
+          });
+        })
+      : null;
+
+    return () => {
+      if (unsubscribeSnags) unsubscribeSnags();
+    };
   }, []);
 
   useEffect(() => {
+    const supabaseReady = isSupabaseConfigured();
     const payload = {
       mode,
       hasUploadedExcel,
@@ -560,13 +579,12 @@ export default function HandoverTakeoverManager({
       handoverRows,
       takeoverRows,
       rows,
-      savedHandoverBatches,
-      savedTakeoverBatches,
+      ...(supabaseReady ? {} : { savedHandoverBatches, savedTakeoverBatches }),
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch (e) { }
-    if (!isSupabaseConfigured()) return;
+    if (!supabaseReady) return;
     const timer = setTimeout(() => {
       saveAppSettingToSupabase('handover_takeover_state', payload);
     }, 800);
@@ -584,6 +602,8 @@ export default function HandoverTakeoverManager({
       return;
     }
 
+    const creatorId = currentUser?.id ? String(currentUser.id) : '';
+    const creatorName = currentUser?.name || currentUser?.fullName || currentUser?.username || currentUser?.email || activeRole || 'User';
     const batch = {
       id: `batch_${Date.now()}`,
       mode,
@@ -592,61 +612,40 @@ export default function HandoverTakeoverManager({
       locationName: meta.locationName || '',
       clientName: meta.clientName || '',
       savedAt: new Date().toISOString(),
-      savedBy: currentUser?.name || activeRole || 'User',
-      meta: { ...meta },
+      savedBy: creatorName,
+      savedById: creatorId,
+      meta: { ...meta, savedById: creatorId },
       rows: rowsToSave.map((r, i) => ({ ...r, sn: i + 1 })),
     };
 
-    const nextHandoverBatches =
-      mode === 'handover' ? [batch, ...savedHandoverBatches] : savedHandoverBatches;
-    const nextTakeoverBatches =
-      mode === 'takeover' ? [batch, ...savedTakeoverBatches] : savedTakeoverBatches;
-
-    if (mode === 'handover') {
-      setSavedHandoverBatches(nextHandoverBatches);
-    } else {
-      setSavedTakeoverBatches(nextTakeoverBatches);
-    }
-
     setIsSavingBatch(true);
     try {
-      const payload = {
-        mode,
-        hasUploadedExcel,
-        meta,
-        handoverRows,
-        takeoverRows,
-        rows,
-        savedHandoverBatches: nextHandoverBatches,
-        savedTakeoverBatches: nextTakeoverBatches,
-      };
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch { }
-      let dbSaved = false;
-      let dbError = '';
       if (isSupabaseConfigured()) {
         const batchRes = await syncSnagBatchToSupabase(batch);
-        if (batchRes?.success) {
-          dbSaved = true;
-        } else if (batchRes?.error) {
-          dbError = batchRes.error;
+        if (!batchRes?.success) {
+          notify(
+            `Could not save to Supabase DB: ${batchRes?.error || 'Check facility_snag_batches table'}. Run supabase/migrations/20261217_snag_batches.sql first.`,
+            'error'
+          );
+          return;
         }
-        await saveAppSettingToSupabase('handover_takeover_state', payload);
-      }
-      if (dbSaved) {
+        if (mode === 'handover') {
+          setSavedHandoverBatches((prev) => [batch, ...prev]);
+        } else {
+          setSavedTakeoverBatches((prev) => [batch, ...prev]);
+        }
         notify(
           `Saved ${rowsToSave.length} ${mode === 'handover' ? 'Handover' : 'Takeover'} snag row(s) to Supabase DB!`,
           'success'
         );
-      } else if (dbError) {
-        notify(
-          `Saved locally (${rowsToSave.length} rows). Run supabase/migrations/20261217_snag_batches.sql for dedicated DB table (${dbError}).`,
-          'warning'
-        );
       } else {
+        if (mode === 'handover') {
+          setSavedHandoverBatches((prev) => [batch, ...prev]);
+        } else {
+          setSavedTakeoverBatches((prev) => [batch, ...prev]);
+        }
         notify(
-          `Saved ${rowsToSave.length} ${mode === 'handover' ? 'Handover' : 'Takeover'} snag row(s)!`,
+          `Saved ${rowsToSave.length} ${mode === 'handover' ? 'Handover' : 'Takeover'} snag row(s) locally!`,
           'success'
         );
       }
@@ -3012,7 +3011,22 @@ export default function HandoverTakeoverManager({
 
           {/* Saved Snags Section (Separate for Handover vs Takeover) */}
           {(() => {
-            const activeBatches = mode === 'handover' ? savedHandoverBatches : savedTakeoverBatches;
+            const rawBatches = mode === 'handover' ? savedHandoverBatches : savedTakeoverBatches;
+            const userIds = [currentUser?.id, currentUser?.userId]
+              .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+              .map((v) => String(v).trim());
+            const userNames = [currentUser?.name, currentUser?.fullName, currentUser?.username, currentUser?.email]
+              .filter(Boolean)
+              .map((v) => String(v).trim().toLowerCase());
+            const activeBatches = isCoordinatorOrManager
+              ? rawBatches
+              : rawBatches.filter((batch) => {
+                const bId = String(batch.savedById || batch.meta?.savedById || '').trim();
+                const bName = String(batch.savedBy || '').trim().toLowerCase();
+                if (bId && userIds.includes(bId)) return true;
+                if (bName && userNames.includes(bName)) return true;
+                return false;
+              });
             return (
               <div className="order-6 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -3080,16 +3094,14 @@ export default function HandoverTakeoverManager({
                               <Download className="w-3 h-3" />
                               <span>Excel</span>
                             </button>
-                            {isCoordinatorOrManager && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSavedBatch(batch.id, batch.mode || mode)}
-                                className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 ml-auto"
-                                title="Delete saved batch"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedBatch(batch.id, batch.mode || mode)}
+                              className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 ml-auto"
+                              title="Delete saved batch"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
                       );

@@ -64,6 +64,7 @@ import {
   syncJobToSupabase,
   deleteJobFromSupabase,
   subscribeToMaintenanceJobsRealtime,
+  subscribeToFacilitiesTablesRealtime,
   fetchClustersFromSupabase,
   fetchBuildingsFromSupabase,
   fetchFlatsFromSupabase,
@@ -110,6 +111,8 @@ const findDirectoryMatches = (items, query, getLabels) => {
 export default function FacilitiesConsole({
   currentUser,
   isAdmin = false,
+  activeSubTab,
+  setActiveSubTab,
   onShowToast,
 }) {
   const { confirm, dialog } = useConfirmDialog();
@@ -130,7 +133,20 @@ export default function FacilitiesConsole({
   const visibleJobs = useMemo(() => (
     canViewAllJobs ? jobs : jobs.filter((job) => isJobAssignedToUser(job, currentUser))
   ), [jobs, canViewAllJobs, currentUser]);
-  const [consoleTab, setConsoleTab] = useState('jobs'); // jobs, mail, approvals, quotations, locations, clients, categories, handover
+  const [consoleTab, setConsoleTabState] = useState(activeSubTab || 'jobs'); // jobs, mail, approvals, quotations, locations, clients, categories, handover
+  const setConsoleTab = (nextTab) => {
+    setConsoleTabState(nextTab);
+    setActiveSubTab?.(nextTab);
+  };
+  useEffect(() => {
+    if (activeSubTab && activeSubTab !== consoleTab) {
+      setConsoleTabState(activeSubTab);
+      setSelectedJob(null);
+      setShowCreateModal(false);
+      setEditingJob(null);
+      setMobileSectionOpen(true);
+    }
+  }, [activeSubTab]);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [clusterFilter, setClusterFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
@@ -775,9 +791,14 @@ export default function FacilitiesConsole({
       },
     });
 
+    const unsubscribeFacilitiesTables = subscribeToFacilitiesTablesRealtime(() => {
+      loadDynamicData();
+    });
+
     return () => {
       if (unsubscribeJobs) unsubscribeJobs();
       if (unsubscribeUserRoles) unsubscribeUserRoles();
+      if (unsubscribeFacilitiesTables) unsubscribeFacilitiesTables();
     };
   }, []);
 
@@ -1442,57 +1463,6 @@ export default function FacilitiesConsole({
         </div>
       )}
 
-      {/* 3B. Desktop Sub-Tab Navigation Bar */}
-      <div className="hidden md:flex px-6 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 items-center justify-between shrink-0 overflow-x-auto">
-        <div className="flex items-center gap-6 text-xs font-semibold">
-          {[
-            { id: 'jobs', label: 'Live Jobs & Work Orders Board', count: stats.total },
-            ...(!isTechnician ? [
-              { id: 'handover', label: 'Handover & Takeover', count: 'AI' },
-              { id: 'approvals', label: 'Multi-Tier Approvals Pipeline', count: stats.pendingApproval },
-            ] : []),
-            ...(canReviewEmail ? [{ id: 'mail', label: 'Email Conversations', count: 'AI' }] : []),
-            ...(hasFacilityPermission(activeRole, 'MANAGE_QUOTATIONS')
-              ? [{ id: 'quotations', label: 'Quotations Studio', count: stats.quotationsCount }]
-              : []),
-            ...(hasFacilityPermission(activeRole, 'MANAGE_SITES')
-              ? [
-                { id: 'locations', label: 'Clusters & Buildings Directory', count: buildings.length },
-                { id: 'clients', label: 'Clients Directory', count: clients.length },
-                { id: 'categories', label: 'Complaint Categories', count: complaintCategories.length },
-              ]
-              : []),
-          ].map((tab) => {
-            const isActive = consoleTab === tab.id && !selectedJob && !showCreateModal;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => {
-                  setConsoleTab(tab.id);
-                  setSelectedJob(null);
-                  setShowCreateModal(false);
-                  setEditingJob(null);
-                }}
-                className={`py-3 border-b-2 flex items-center gap-2 transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
-                    : 'border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                  isActive
-                    ? 'bg-emerald-600 text-white font-bold'
-                    : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
-                }`}>
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       {/* 4. Main Body Views */}
       <div className={`${mobileSectionOpen ? 'block' : 'hidden md:block'} md:flex-1 md:overflow-y-auto p-3 sm:p-6 space-y-4`}>
 
@@ -1517,8 +1487,8 @@ export default function FacilitiesConsole({
         {/* ================= VIEW 1: JOBS BOARD ================= */}
         {consoleTab === 'jobs' && (
           <div className="space-y-4">
-            {/* Search, Filter & New Work Order Bar (Aligned with Tickets Section Design) */}
-            <div className="p-3.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 text-xs">
+            {/* Search, Filter & New Work Order Bar (Pinned at Top on Scroll) */}
+            <div className="sticky top-0 z-20 p-3.5 bg-white/95 dark:bg-neutral-900/95 backdrop-blur border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 text-xs shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-mono font-bold tracking-wider text-neutral-700 dark:text-neutral-300 uppercase">
                   Work Orders ({filteredJobs.length})
